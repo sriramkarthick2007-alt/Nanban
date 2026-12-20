@@ -87,6 +87,16 @@ class VoiceCuePlayer(context: Context) {
         }
     }
 
+    fun playBriefSuccessChime() {
+        performHaptic(durationMs = 24L, amplitude = 85, effectId = VibrationEffect.EFFECT_CLICK)
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (am?.ringerMode == AudioManager.RINGER_MODE_SILENT) return
+        try {
+            toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP2, 110)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun performHaptic(durationMs: Long, amplitude: Int, effectId: Int) {
         val v = vibrator ?: return
         if (!v.hasVibrator()) return

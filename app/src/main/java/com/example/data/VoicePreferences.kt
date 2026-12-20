@@ -95,6 +95,7 @@ data class VoicePreferences(
     val readNotificationsAloud: Boolean = true,
     val privacyModeEarphonesOnly: Boolean = false,
     val liveConversationMode: Boolean = false,
+    val briefModeEnabled: Boolean = false,
     val batteryAlertsEnabled: Boolean = true,
     val announceIncomingCalls: Boolean = false,
     val userName: String = "",
@@ -112,6 +113,7 @@ class VoicePreferencesRepository(private val context: Context) {
         val READ_NOTIFICATIONS = booleanPreferencesKey("read_notifications_aloud")
         val PRIVACY_MODE = booleanPreferencesKey("privacy_mode_earphones_only")
         val LIVE_CONVERSATION = booleanPreferencesKey("live_conversation_mode")
+        val BRIEF_MODE = booleanPreferencesKey("brief_mode_enabled")
         val BATTERY_ALERTS = booleanPreferencesKey("battery_alerts_enabled")
         val ANNOUNCE_INCOMING_CALLS = booleanPreferencesKey("announce_incoming_calls")
         val USER_NAME = stringPreferencesKey("user_name")
@@ -129,6 +131,7 @@ class VoicePreferencesRepository(private val context: Context) {
             readNotificationsAloud = prefs[Keys.READ_NOTIFICATIONS] ?: true,
             privacyModeEarphonesOnly = prefs[Keys.PRIVACY_MODE] ?: false,
             liveConversationMode = prefs[Keys.LIVE_CONVERSATION] ?: false,
+            briefModeEnabled = prefs[Keys.BRIEF_MODE] ?: false,
             batteryAlertsEnabled = prefs[Keys.BATTERY_ALERTS] ?: true,
             announceIncomingCalls = prefs[Keys.ANNOUNCE_INCOMING_CALLS] ?: false,
             userName = prefs[Keys.USER_NAME].orEmpty().trim(),
@@ -155,6 +158,10 @@ class VoicePreferencesRepository(private val context: Context) {
 
     suspend fun setLiveConversationMode(enabled: Boolean) {
         context.voiceDataStore.edit { it[Keys.LIVE_CONVERSATION] = enabled }
+    }
+
+    suspend fun setBriefModeEnabled(enabled: Boolean) {
+        context.voiceDataStore.edit { it[Keys.BRIEF_MODE] = enabled }
     }
 
     suspend fun setBatteryAlertsEnabled(enabled: Boolean) {
@@ -191,5 +198,23 @@ class VoicePreferencesRepository(private val context: Context) {
 
     suspend fun setSpeechPitch(pitch: Float) {
         context.voiceDataStore.edit { it[Keys.SPEECH_PITCH] = pitch.coerceIn(0.8f, 1.2f) }
+    }
+
+    suspend fun restoreNonSensitive(restored: VoicePreferences) {
+        context.voiceDataStore.edit { prefs ->
+            prefs[Keys.AUTO_GREET] = restored.autoGreetOnUnlock
+            prefs[Keys.READ_NOTIFICATIONS] = restored.readNotificationsAloud
+            prefs[Keys.PRIVACY_MODE] = restored.privacyModeEarphonesOnly
+            prefs[Keys.LIVE_CONVERSATION] = restored.liveConversationMode
+            prefs[Keys.BRIEF_MODE] = restored.briefModeEnabled
+            prefs[Keys.BATTERY_ALERTS] = restored.batteryAlertsEnabled
+            prefs[Keys.ANNOUNCE_INCOMING_CALLS] = restored.announceIncomingCalls
+            prefs[Keys.USER_NAME] = restored.userName.trim()
+            prefs[Keys.SPEECH_LANGUAGE] = restored.speechLanguage.bcp47
+            prefs[Keys.VOICE_STYLE] = restored.voiceStyle.id
+            prefs[Keys.GEMINI_VOICE] = restored.geminiVoice.voiceName
+            prefs[Keys.SPEECH_RATE] = restored.speechRate.coerceIn(0.8f, 1.4f)
+            prefs[Keys.SPEECH_PITCH] = restored.speechPitch.coerceIn(0.8f, 1.2f)
+        }
     }
 }

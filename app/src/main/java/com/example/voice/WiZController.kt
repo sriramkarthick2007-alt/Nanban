@@ -434,8 +434,8 @@ object WiZCommandParser {
     }
 
     fun formatFailedReply(language: SpeechLanguage): String = when (language) {
-        SpeechLanguage.TAMIL_IN -> "லைட் கூட கனெக்ட் ஆகல பங்கு, Wi-Fi-ம் IP address-ம் செக் பண்ணுங்க!"
-        SpeechLanguage.TANGLISH -> "Light kooda connect aagala pangu, Wi-Fi and IP check pannunga!"
-        SpeechLanguage.ENGLISH_IN -> "Couldn't reach the WiZ bulb. Check that you're on the same Wi-Fi and verify the IP."
+        SpeechLanguage.TAMIL_IN -> "லைட் கூட கனெக்ட் ஆகல பங்கு! பல்ப் ஒரே Wi-Fi-ல இருக்கான்னு, Preferences-ல IP address மாறியிருக்கான்னு செக் பண்ணுங்க."
+        SpeechLanguage.TANGLISH -> "Light kooda connect aagala pangu! Bulb same Wi-Fi-la irukka, illa Preferences-la IP address maariduchaanu check pannunga."
+        SpeechLanguage.ENGLISH_IN -> "Couldn't reach the WiZ bulb. Please check if it's on the same Wi-Fi or if its IP changed in Preferences."
     }
 }

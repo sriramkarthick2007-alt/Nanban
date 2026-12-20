@@ -9,9 +9,9 @@ import com.example.MainActivity
 import com.example.R
 
 /**
- * Lightweight Quick Settings tile named "Nanban" that opens Personal AI straight into listening mode.
+ * Lightweight Quick Settings tile labeled "Pangu" that opens the app directly into Listening mode.
  */
-class NanbanTileService : TileService() {
+class PanguTileService : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
@@ -25,7 +25,12 @@ class NanbanTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val launchIntent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            )
             putExtra(VoiceWakeService.EXTRA_START_LISTENING, true)
         }
 

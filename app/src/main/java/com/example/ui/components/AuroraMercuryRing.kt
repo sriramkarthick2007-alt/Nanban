@@ -134,19 +134,19 @@ fun AuroraMercuryRing(
 
                 // Synthesize organic vocal cadence during SPEAKING to blend with TTS word pulses.
                 val drivenLevel = when (currentMode) {
-                    OrbMode.LISTENING -> rawAudio
+                    OrbMode.LISTENING -> max(rawAudio, 0.14f + abs(sin(t * 5.2f)) * 0.12f)
                     OrbMode.SPEAKING -> {
                         val cadence = (
-                            0.36f +
-                                abs(sin(t * 7.4f)) * 0.30f +
-                                abs(sin(t * 11.8f + 1.2f)) * 0.18f +
-                                sin(t * 2.9f) * 0.10f
-                            ).coerceIn(0.20f, 0.95f)
-                        max(rawAudio * 0.95f, cadence)
+                            0.28f +
+                                abs(sin(t * 5.8f)) * 0.24f +
+                                abs(sin(t * 9.2f + 1.1f)) * 0.14f +
+                                sin(t * 2.4f) * 0.08f
+                            ).coerceIn(0.18f, 0.78f)
+                        max(rawAudio * 0.85f, cadence)
                     }
-                    OrbMode.THINKING -> 0.16f + (sin(t * 2.8f) * 0.5f + 0.5f) * 0.14f
+                    OrbMode.THINKING -> 0.18f + (sin(t * 3.1f) * 0.5f + 0.5f) * 0.16f
                     OrbMode.ERROR -> 0.10f + (sin(t * 3.6f) * 0.5f + 0.5f) * 0.08f
-                    OrbMode.IDLE -> 0.02f
+                    OrbMode.IDLE -> 0.03f
                 }
 
                 // Asymmetric envelope follower: snappy attack on voice peaks, silky exponential decay.
@@ -224,30 +224,30 @@ fun AuroraMercuryRing(
     }
 
     val targetEnergy = when (mode) {
-        OrbMode.IDLE -> 0.22f
-        OrbMode.LISTENING -> 0.72f
-        OrbMode.THINKING -> 0.56f
-        OrbMode.SPEAKING -> 0.80f
+        OrbMode.IDLE -> 0.24f
+        OrbMode.LISTENING -> 0.84f
+        OrbMode.THINKING -> 0.62f
+        OrbMode.SPEAKING -> 0.72f
         OrbMode.ERROR -> 0.32f
     }
     val targetAmberBlend = when (mode) {
-        OrbMode.IDLE -> 0.26f
-        OrbMode.LISTENING -> 0.94f
-        OrbMode.THINKING -> 0.70f
+        OrbMode.IDLE -> 0.0f // Pure cyan/purple breathing glow matching Pangu identity
+        OrbMode.LISTENING -> 0.88f
+        OrbMode.THINKING -> 0.42f
         OrbMode.SPEAKING -> 0.78f
         OrbMode.ERROR -> 0.48f
     }
     val targetRipple = when (mode) {
-        OrbMode.IDLE -> 0.04f
-        OrbMode.LISTENING -> 0.85f
-        OrbMode.THINKING -> 0.28f
-        OrbMode.SPEAKING -> 1.0f
+        OrbMode.IDLE -> 0.03f
+        OrbMode.LISTENING -> 1.0f
+        OrbMode.THINKING -> 0.22f
+        OrbMode.SPEAKING -> 0.72f
         OrbMode.ERROR -> 0.10f
     }
     val targetSpectrumAlpha = when (mode) {
-        OrbMode.LISTENING -> 0.92f
-        OrbMode.SPEAKING -> 1.0f
-        OrbMode.THINKING -> 0.32f
+        OrbMode.LISTENING -> 1.0f
+        OrbMode.SPEAKING -> 0.82f
+        OrbMode.THINKING -> 0.48f
         OrbMode.IDLE, OrbMode.ERROR -> 0f
     }
     val targetScale = when (mode) {
@@ -302,28 +302,47 @@ fun AuroraMercuryRing(
             // Dual-harmonic weightless floating and ultra-smooth bass-coupled breathing pulse.
             val floatY = (sin(timeSeconds * 0.82f) * 0.65f + sin(timeSeconds * 0.41f + 0.9f) * 0.35f) *
                 (minDim * 0.013f)
+            val panguCyan = Color(0xFF22D3EE)
+            val panguPurple = Color(0xFFA855F7)
+            val panguIndigo = Color(0xFF6366F1)
+            val breathSpeed = when (mode) {
+                OrbMode.IDLE -> 0.92f
+                OrbMode.LISTENING -> 2.4f
+                OrbMode.THINKING -> 1.6f
+                OrbMode.SPEAKING -> 1.8f
+                OrbMode.ERROR -> 1.4f
+            }
+            val breathAmp = when (mode) {
+                OrbMode.IDLE -> 0.028f
+                OrbMode.LISTENING -> 0.024f
+                OrbMode.SPEAKING -> 0.032f
+                else -> 0.016f
+            }
             val breathScale = 1f +
-                sin(timeSeconds * 1.05f) * 0.016f +
-                sin(timeSeconds * 0.48f + 1.1f) * 0.008f +
+                sin(timeSeconds * breathSpeed) * breathAmp +
+                sin(timeSeconds * (breathSpeed * 0.48f) + 1.1f) * 0.008f +
                 bass * 0.058f
             val center = Offset(size.width * 0.5f, size.height * 0.5f + floatY)
             val baseRadius = minDim * 0.285f * scaleFactor * breathScale
 
-            val primaryWarm = if (mode == OrbMode.ERROR) SoftError else AmberRadiance
-            val coreWarm = if (mode == OrbMode.ERROR) SoftError else AmberCore
+            val idleShimmer = (sin(timeSeconds * 0.65f) * 0.5f + 0.5f)
+            val coolPrimary = lerp(panguCyan, panguPurple, idleShimmer)
+            val coolSecondary = lerp(panguPurple, panguCyan, idleShimmer)
+            val primaryWarm = if (mode == OrbMode.ERROR) SoftError else lerp(coolPrimary, AmberRadiance, amberBlend)
+            val coreWarm = if (mode == OrbMode.ERROR) SoftError else lerp(coolSecondary, AmberCore, amberBlend)
 
-            // 1. Wide feathered atmospheric obsidian-to-amber/mercury halo
+            // 1. Wide feathered atmospheric cyan/purple (IDLE) → active glow halo
             val ambientRadius = baseRadius * (2.15f + dynamicEnergy * 0.28f)
             drawCircle(
                 brush = Brush.radialGradient(
                     colorStops = arrayOf(
-                        0.00f to lerp(MercurySilver, primaryWarm, amberBlend).copy(
-                            alpha = 0.09f + dynamicEnergy * 0.14f
+                        0.00f to primaryWarm.copy(
+                            alpha = 0.14f + dynamicEnergy * 0.16f
                         ),
-                        0.42f to lerp(MercuryShadow, AmberEmber, amberBlend).copy(
-                            alpha = 0.08f + dynamicEnergy * 0.11f
+                        0.40f to lerp(coolSecondary, AmberEmber, amberBlend * 0.85f).copy(
+                            alpha = 0.11f + dynamicEnergy * 0.11f
                         ),
-                        0.72f to AmberEmber.copy(alpha = (0.03f + bass * 0.05f) * amberBlend),
+                        0.72f to lerp(panguIndigo, AmberEmber, amberBlend).copy(alpha = 0.045f + bass * 0.06f),
                         1.00f to ObsidianVoid.copy(alpha = 0f)
                     ),
                     center = center,
@@ -333,13 +352,13 @@ fun AuroraMercuryRing(
                 center = center
             )
 
-            // 2. Continuous organic frequency-deformed aurora ripples (listening / speaking)
+            // 2. Continuous organic frequency-deformed aurora ripples (fast waves in LISTENING, gentle in SPEAKING)
             if (rippleStrength > 0.08f) {
-                val continuousCount = 3
+                val continuousCount = if (mode == OrbMode.LISTENING) 4 else 3
                 val baseSpeed = when (mode) {
-                    OrbMode.SPEAKING -> 0.44f + bass * 0.24f
-                    OrbMode.LISTENING -> 0.32f + bass * 0.20f
-                    else -> 0.24f
+                    OrbMode.LISTENING -> 0.56f + bass * 0.34f
+                    OrbMode.SPEAKING -> 0.34f + bass * 0.16f
+                    else -> 0.26f
                 }
                 for (i in 0 until continuousCount) {
                     val progress = ((timeSeconds * baseSpeed) + (i / continuousCount.toFloat())) % 1f
@@ -485,19 +504,20 @@ fun AuroraMercuryRing(
                 segments = ORGANIC_SEGMENTS
             )
 
-            val rotationDeg = (timeSeconds * (10f + dynamicEnergy * 22f)) % 360f
-            val counterRotationDeg = (-timeSeconds * (8f + dynamicEnergy * 17f)) % 360f
+            val rotationRate = if (mode == OrbMode.THINKING) 58f else (10f + dynamicEnergy * 22f)
+            val rotationDeg = (timeSeconds * rotationRate) % 360f
+            val counterRotationDeg = (-timeSeconds * (if (mode == OrbMode.THINKING) 42f else 8f + dynamicEnergy * 17f)) % 360f
 
             // 6. Feathered multi-pass optical bloom (zero harsh banding on API 24+)
             rotate(degrees = rotationDeg, pivot = center) {
                 val bloomBrush = Brush.sweepGradient(
                     colorStops = arrayOf(
-                        0.00f to lerp(MercurySilver, primaryWarm, amberBlend),
+                        0.00f to lerp(panguCyan, primaryWarm, amberBlend),
                         0.22f to lerp(MercuryPearl, AmberChampagne, amberBlend),
-                        0.42f to lerp(MercuryShadow, AmberEmber, amberBlend),
+                        0.42f to lerp(panguPurple, AmberEmber, amberBlend),
                         0.62f to coreWarm,
-                        0.82f to MercurySilver,
-                        1.00f to lerp(MercurySilver, primaryWarm, amberBlend)
+                        0.82f to lerp(panguCyan, MercurySilver, amberBlend * 0.5f),
+                        1.00f to lerp(panguCyan, primaryWarm, amberBlend)
                     ),
                     center = center
                 )
@@ -636,24 +656,42 @@ fun AuroraMercuryRing(
                 )
             }
 
-            // 11. Graceful orbiting comet shimmer arc when AI is thinking
+            // 11. Graceful rotating/shimmering ring & orbiting comet arc when AI is thinking
             if (mode == OrbMode.THINKING) {
-                val orbitAngle = (timeSeconds * 165f) % 360f
+                val shimmerAngle = (timeSeconds * 195f) % 360f
                 val orbitRadius = baseRadius * 1.18f
-                for (tail in 0 until 6) {
-                    val deg = orbitAngle - tail * 7.5f
+                rotate(degrees = shimmerAngle, pivot = center) {
+                    val shimmerRingBrush = Brush.sweepGradient(
+                        colorStops = arrayOf(
+                            0.00f to Color.Transparent,
+                            0.35f to panguCyan.copy(alpha = 0.65f),
+                            0.55f to panguPurple.copy(alpha = 0.72f),
+                            0.75f to AmberChampagne.copy(alpha = 0.85f),
+                            1.00f to Color.Transparent
+                        ),
+                        center = center
+                    )
+                    drawCircle(
+                        brush = shimmerRingBrush,
+                        radius = orbitRadius,
+                        center = center,
+                        style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
+                for (tail in 0 until 7) {
+                    val deg = shimmerAngle - tail * 7.0f
                     val rad = deg * (PI / 180.0)
                     val pos = Offset(
                         center.x + (cos(rad) * orbitRadius).toFloat(),
                         center.y + (sin(rad) * orbitRadius).toFloat()
                     )
-                    val falloff = 1f - (tail / 6f)
+                    val falloff = 1f - (tail / 7f)
                     val r = (10f * falloff + 2.5f).dp.toPx()
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                AmberChampagne.copy(alpha = 0.90f * falloff * falloff),
-                                AmberRadiance.copy(alpha = 0.40f * falloff),
+                                lerp(panguCyan, AmberChampagne, 1f - falloff).copy(alpha = 0.90f * falloff * falloff),
+                                panguPurple.copy(alpha = 0.42f * falloff),
                                 Color.Transparent
                             ),
                             center = pos,

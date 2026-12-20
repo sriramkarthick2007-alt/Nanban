@@ -132,7 +132,7 @@
 
         <!-- Quick Settings tile ("Pangu") for one-tap voice assistant launch -->
         <service
-            android:name=".background.NanbanTileService"
+            android:name=".background.PanguTileService"
             android:exported="true"
             android:icon="@drawable/ic_nanban_tile"
             android:label="@string/tile_nanban_label"

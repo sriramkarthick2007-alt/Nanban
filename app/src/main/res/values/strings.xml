@@ -72,12 +72,17 @@
     <string name="cd_debug_copy">Copy JSON payload</string>
     <string name="wake_channel_name">Hands-Free Wake Word</string>
     <string name="wake_channel_desc">Minimal ongoing notification while listening in background</string>
-    <string name="wake_notification_text">Listening in background</string>
+    <string name="wake_notification_text">Say \"Pangu\" or \"Vanakkam\"</string>
+    <string name="wake_notification_paused">Paused for voice session</string>
+    <string name="wake_notification_call_paused">Paused during call</string>
+    <string name="wake_detected_title">Pangu heard you</string>
     <string name="wake_action_stop">Stop</string>
     <string name="setting_wake_word_title">Hands-Free Wake Word</string>
     <string name="setting_wake_word_desc">Listen for \"Pangu\" or \"Vanakkam\" in background</string>
-    <string name="setting_live_mode_title">Auto-listen</string>
-    <string name="setting_live_mode_desc">Start listening again 500ms after each reply • Tap orb to interrupt</string>
+    <string name="setting_live_mode_title">Hands-Free Mode</string>
+    <string name="setting_live_mode_desc">Auto-listen after Pangu speaks • Say \"stop\", \"podhum\" or \"bye\" to end</string>
+    <string name="setting_brief_mode_title">Brief Mode</string>
+    <string name="setting_brief_mode_desc">Play a pleasant chime instead of speaking for quick device actions</string>
     <string name="live_badge_label">LIVE</string>
     <string name="cd_live_mode_toggle">Toggle Live Conversation Mode</string>
     <string name="api_key_section_title">Gemini API Key</string>
@@ -203,4 +208,15 @@
     <string name="vision_prompt_read_text">Read out all the visible text in this image clearly and concisely.</string>
     <string name="vision_prompt_translate_ta">Read the text in this image and translate it clearly into natural spoken Tamil.</string>
     <string name="camera_permission_denied">Camera access needed to snap a photo</string>
+    <string name="backup_section_title">Local Backup</string>
+    <string name="backup_section_subtitle">Save or restore memories, notes, reminders &amp; settings (excludes API key)</string>
+    <string name="backup_export_action">Export Data (JSON)</string>
+    <string name="backup_import_action">Import Data (JSON)</string>
+    <string name="backup_export_success">Backup saved (%1$d memories, %2$d notes, %3$d reminders)</string>
+    <string name="backup_export_failed">Couldn\'t export backup: %1$s</string>
+    <string name="backup_import_success">Restored %1$d memories, %2$d notes, %3$d reminders</string>
+    <string name="backup_import_failed">Couldn\'t import backup: %1$s</string>
+    <string name="offline_fallback_tanglish">Net illa pangu, aana notes, alarm, flashlight, mattum memory vault ippo kooda use pannalam!</string>
+    <string name="offline_fallback_ta">நெட் இல்ல பங்கு, ஆனா நோட்ஸ், அலாரம், டார்ச், மற்றும் மெமரி வால்ட் இப்போ கூட யூஸ் பண்ணலாம்!</string>
+    <string name="offline_fallback_en">No internet right now, pangu, but you can still use notes, alarms, flashlight, and memory vault!</string>
 </resources>

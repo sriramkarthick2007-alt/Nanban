@@ -8,6 +8,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.util.Log
@@ -25,6 +27,7 @@ import com.example.data.AssistantAiRepository
 import com.example.data.GeminiVoice
 import com.example.data.MemoryVaultStore
 import com.example.data.MissingApiKeyException
+import com.example.data.PanguBackupManager
 import com.example.data.QuickNotesStore
 import com.example.data.RoutedCommand
 import com.example.data.SpeechLanguage
@@ -128,7 +131,8 @@ data class AssistantUiState(
     val activeVaultScreen: VaultScreenType? = null,
     val attachedImageBitmap: Bitmap? = null,
     val attachedImageBase64: String? = null,
-    val isAnalyzingImage: Boolean = false
+    val isAnalyzingImage: Boolean = false,
+    val backupFeedback: String = ""
 )
 
 class AssistantViewModel(application: Application) : AndroidViewModel(application) {
@@ -458,7 +462,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun closeSettings() {
-        _uiState.update { it.copy(showSettings = false, apiKeyFeedback = "", wizFeedback = "") }
+        _uiState.update {
+            it.copy(showSettings = false, apiKeyFeedback = "", wizFeedback = "", backupFeedback = "")
+        }
     }
 
     fun openMemoryVault() {
@@ -595,6 +601,21 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         )
 
         activeReplyJob = viewModelScope.launch {
+            if (!isInternetAvailable(app)) {
+                val offlineMsg = formatOfflineFallbackReply(app, prefs.speechLanguage)
+                _uiState.update {
+                    it.copy(
+                        orbMode = OrbMode.IDLE,
+                        isAnalyzingImage = false,
+                        assistantText = offlineMsg,
+                        noticeText = offlineMsg
+                    )
+                }
+                appendTranscriptEntry(TranscriptRole.ASSISTANT, offlineMsg, prefs.speechLanguage.label)
+                appendTranscriptEntry(TranscriptRole.LOG, "Offline: skipped Gemini Vision API", isError = true)
+                speakWithSelectedVoice(offlineMsg, prefs)
+                return@launch
+            }
             try {
                 val reply = aiRepository.analyzeImage(
                     base64Jpeg = base64,
@@ -917,6 +938,77 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch { prefsRepo.setLiveConversationMode(enabled) }
     }
 
+    fun setBriefModeEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setBriefModeEnabled(enabled) }
+    }
+
+    fun exportBackup(uri: Uri) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            try {
+                val stats = PanguBackupManager.exportToUri(
+                    context = app,
+                    uri = uri,
+                    preferences = _uiState.value.preferences,
+                    memoryVaultStore = memoryVaultStore,
+                    quickNotesStore = quickNotesStore,
+                    reminderManager = reminderManager,
+                    wizController = wizController
+                )
+                val msg = app.getString(
+                    R.string.backup_export_success,
+                    stats.memoryCount,
+                    stats.notesCount,
+                    stats.remindersCount
+                )
+                _uiState.update { it.copy(backupFeedback = msg) }
+                appendTranscriptEntry(TranscriptRole.LOG, msg)
+            } catch (e: Exception) {
+                val msg = app.getString(R.string.backup_export_failed, e.localizedMessage ?: "error")
+                _uiState.update { it.copy(backupFeedback = msg) }
+                appendTranscriptEntry(TranscriptRole.LOG, msg, isError = true)
+            }
+        }
+    }
+
+    fun importBackup(uri: Uri) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            try {
+                val stats = PanguBackupManager.importFromUri(
+                    context = app,
+                    uri = uri,
+                    currentPreferences = _uiState.value.preferences,
+                    prefsRepo = prefsRepo,
+                    memoryVaultStore = memoryVaultStore,
+                    quickNotesStore = quickNotesStore,
+                    reminderManager = reminderManager,
+                    wizController = wizController
+                )
+                val msg = app.getString(
+                    R.string.backup_import_success,
+                    stats.memoryCount,
+                    stats.notesCount,
+                    stats.remindersCount
+                )
+                _uiState.update {
+                    it.copy(
+                        backupFeedback = msg,
+                        memoryItems = memoryVaultStore.loadAll(),
+                        quickNotes = quickNotesStore.loadAll(),
+                        activeReminders = reminderManager.getActiveReminders(),
+                        wizBulbIp = wizController.loadBulbIp()
+                    )
+                }
+                appendTranscriptEntry(TranscriptRole.LOG, msg)
+            } catch (e: Exception) {
+                val msg = app.getString(R.string.backup_import_failed, e.localizedMessage ?: "invalid JSON")
+                _uiState.update { it.copy(backupFeedback = msg) }
+                appendTranscriptEntry(TranscriptRole.LOG, msg, isError = true)
+            }
+        }
+    }
+
     fun setSpeechLanguage(language: SpeechLanguage) {
         NotificationStore.syncPreferences(getApplication(), language = language)
         ttsManager.applyLanguage(language)
@@ -1232,9 +1324,8 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 VoiceWakeService.resume(getApplication())
             }
             OrbMode.SPEAKING -> {
-                stopAllSpeech()
-                _uiState.update { it.copy(orbMode = OrbMode.IDLE) }
-                VoiceWakeService.resume(getApplication())
+                // Barge-in: immediately interrupt TTS and start listening again!
+                bargeInAndListen(hasAudioPermission)
             }
             OrbMode.THINKING -> {
                 activeReplyJob?.cancel()
@@ -1258,16 +1349,25 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun startListeningFromWake() {
+    fun startListeningFromWake(trailingCommand: String = "") {
         val app = getApplication<Application>()
         VoiceWakeService.pause(app)
         stopAllSpeech()
         activeReplyJob?.cancel()
-        appendTranscriptEntry(
-            role = TranscriptRole.LOG,
-            text = "Wake word detected — listening"
-        )
-        speechManager.startListening(_uiState.value.preferences.speechLanguage)
+        val cleanCmd = trailingCommand.trim()
+        if (cleanCmd.isNotEmpty()) {
+            appendTranscriptEntry(
+                role = TranscriptRole.LOG,
+                text = "Wake phrase + command detected"
+            )
+            submitTextCommand(cleanCmd)
+        } else {
+            appendTranscriptEntry(
+                role = TranscriptRole.LOG,
+                text = "Wake word detected — listening"
+            )
+            speechManager.startListening(_uiState.value.preferences.speechLanguage)
+        }
     }
 
     fun onPermissionDenied() {
@@ -1356,6 +1456,27 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
         activeReplyJob = viewModelScope.launch {
             try {
+                // -1. Clean exit phrase for continuous Hands-Free Mode.
+                if (isConversationStopPhrase(spokenText, sttAlternatives)) {
+                    shouldAutoResumeListening = false
+                    autoListenJob?.cancel()
+                    val byeText = when (prefs.speechLanguage) {
+                        SpeechLanguage.TAMIL_IN -> "சரி பங்கு, எப்ப வேணும்னாலும் கூப்பிடு!"
+                        SpeechLanguage.TANGLISH -> "Sari pangu, eppa venumnaalum koopidu!"
+                        SpeechLanguage.ENGLISH_IN -> "Got it, talk to you later!"
+                    }
+                    _uiState.update { it.copy(orbMode = OrbMode.IDLE, assistantText = byeText) }
+                    appendTranscriptEntry(TranscriptRole.ASSISTANT, byeText, prefs.speechLanguage.label)
+                    appendTranscriptEntry(TranscriptRole.LOG, "Hands-free session ended by voice")
+                    if (prefs.briefModeEnabled) {
+                        cuePlayer.playStopListeningCue()
+                        VoiceWakeService.resume(app)
+                    } else {
+                        speakWithSelectedVoice(byeText, prefs)
+                    }
+                    return@launch
+                }
+
                 // 0. Intercept offline Personal Memory Vault & Quick Notes (works 100% offline without API key).
                 val vaultCommand = VaultNotesParser.parse(spokenText, sttAlternatives)
                 if (vaultCommand != null) {
@@ -1364,14 +1485,14 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                             val updated = memoryVaultStore.add(vaultCommand.fact)
                             _uiState.update { it.copy(memoryItems = updated) }
                             val reply = VaultNotesParser.formatMemorySavedReply(prefs.speechLanguage)
-                            finishLocalActionReply(reply, "Memory saved: ${vaultCommand.fact}", prefs)
+                            finishLocalActionReply(reply, "Memory saved: ${vaultCommand.fact}", prefs, isBriefEligible = true)
                             return@launch
                         }
                         is VaultNotesCommand.SaveNote -> {
                             val updated = quickNotesStore.add(vaultCommand.text)
                             _uiState.update { it.copy(quickNotes = updated) }
                             val reply = VaultNotesParser.formatNoteSavedReply(prefs.speechLanguage)
-                            finishLocalActionReply(reply, "Note saved: ${vaultCommand.text}", prefs)
+                            finishLocalActionReply(reply, "Note saved: ${vaultCommand.text}", prefs, isBriefEligible = true)
                             return@launch
                         }
                         VaultNotesCommand.ShowAndReadNotes -> {
@@ -1435,7 +1556,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                                 prefs.speechLanguage,
                                 volumePercent = pct
                             )
-                            finishLocalActionReply(reply, "Media volume set to $pct%", prefs)
+                            finishLocalActionReply(reply, "Media volume set to $pct%", prefs, isBriefEligible = true)
                             return@launch
                         }
                         DailyToolCommand.GoodMorning -> {
@@ -1468,6 +1589,27 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
 
+                // 0.75. Intercept phone flashlight/torch commands locally so they work 100% offline & in Brief Mode.
+                val torchTarget = parseLocalTorchTarget(spokenText, sttAlternatives)
+                if (torchTarget != null) {
+                    val torchRouted = RoutedCommand(
+                        type = "action",
+                        action = "toggle_torch",
+                        target = torchTarget,
+                        spokenReply = "",
+                        rawJson = ""
+                    )
+                    val torchLog = actionExecutor.execute(torchRouted) ?: "Torch toggled: $torchTarget"
+                    val isTurningOn = torchTarget == "on"
+                    val reply = when (prefs.speechLanguage) {
+                        SpeechLanguage.TAMIL_IN -> if (isTurningOn) "டார்ச் ஆன் பண்ணிட்டேன் பங்கு!" else "டார்ச் ஆஃப் பண்ணிட்டேன் பங்கு!"
+                        SpeechLanguage.TANGLISH -> if (isTurningOn) "Done pangu, torch on pannitten!" else "Done pangu, torch off pannitten!"
+                        SpeechLanguage.ENGLISH_IN -> if (isTurningOn) "Flashlight turned on!" else "Flashlight turned off!"
+                    }
+                    finishLocalActionReply(reply, torchLog, prefs, isBriefEligible = true)
+                    return@launch
+                }
+
                 // 1. Intercept local Philips WiZ Smart Bulb UDP commands before calling Gemini.
                 val wizCommand = WiZCommandParser.parse(spokenText, sttAlternatives)
                 if (wizCommand != null) {
@@ -1495,8 +1637,17 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         },
                         isError = wizResult !is WiZResult.Success
                     )
-                    shouldAutoResumeListening = prefs.liveConversationMode
-                    speakWithSelectedVoice(reply, prefs)
+                    if (wizResult is WiZResult.Success && prefs.briefModeEnabled) {
+                        cuePlayer.playBriefSuccessChime()
+                        if (prefs.liveConversationMode) {
+                            scheduleAutoListenAfterPause()
+                        } else {
+                            VoiceWakeService.resume(app)
+                        }
+                    } else {
+                        shouldAutoResumeListening = prefs.liveConversationMode
+                        speakWithSelectedVoice(reply, prefs)
+                    }
                     return@launch
                 }
 
@@ -1528,13 +1679,13 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         MusicFunCommand.VolumeUp -> {
                             val pct = mediaControlExecutor.adjustMediaVolume(up = true)
                             val reply = mediaControlExecutor.formatReply(musicFunCommand, prefs.speechLanguage, volumePercent = pct)
-                            finishLocalActionReply(reply, "Media volume: $pct%", prefs)
+                            finishLocalActionReply(reply, "Media volume: $pct%", prefs, isBriefEligible = true)
                             return@launch
                         }
                         MusicFunCommand.VolumeDown -> {
                             val pct = mediaControlExecutor.adjustMediaVolume(up = false)
                             val reply = mediaControlExecutor.formatReply(musicFunCommand, prefs.speechLanguage, volumePercent = pct)
-                            finishLocalActionReply(reply, "Media volume: $pct%", prefs)
+                            finishLocalActionReply(reply, "Media volume: $pct%", prefs, isBriefEligible = true)
                             return@launch
                         }
                         is MusicFunCommand.SearchAndPlay -> {
@@ -1557,10 +1708,27 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         MusicFunCommand.StopAmbientSound -> {
                             ambientSoundPlayer.stop()
                             val reply = mediaControlExecutor.formatReply(musicFunCommand, prefs.speechLanguage)
-                            finishLocalActionReply(reply, "Ambient rain stopped", prefs)
+                            finishLocalActionReply(reply, "Ambient rain stopped", prefs, isBriefEligible = true)
                             return@launch
                         }
                     }
+                }
+
+                // Smart offline fallback before calling Gemini API.
+                if (!isInternetAvailable(app)) {
+                    val offlineReply = formatOfflineFallbackReply(app, prefs.speechLanguage)
+                    _uiState.update {
+                        it.copy(
+                            orbMode = OrbMode.IDLE,
+                            assistantText = offlineReply,
+                            noticeText = offlineReply
+                        )
+                    }
+                    appendTranscriptEntry(TranscriptRole.ASSISTANT, offlineReply, prefs.speechLanguage.label)
+                    appendTranscriptEntry(TranscriptRole.LOG, "Offline: skipped Gemini API", isError = true)
+                    shouldAutoResumeListening = prefs.liveConversationMode
+                    speakWithSelectedVoice(offlineReply, prefs)
+                    return@launch
                 }
 
                 val batteryPercent = NotificationStore.readBatteryPercent(app)
@@ -1741,13 +1909,80 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         reply: String,
         logMessage: String,
         prefs: VoicePreferences,
-        autoResume: Boolean = prefs.liveConversationMode
+        autoResume: Boolean = prefs.liveConversationMode,
+        isBriefEligible: Boolean = false
     ) {
         _uiState.update { it.copy(orbMode = OrbMode.IDLE, assistantText = reply) }
         appendTranscriptEntry(TranscriptRole.ASSISTANT, reply, prefs.speechLanguage.label)
         appendTranscriptEntry(TranscriptRole.LOG, logMessage)
+        if (isBriefEligible && prefs.briefModeEnabled) {
+            cuePlayer.playBriefSuccessChime()
+            if (autoResume) {
+                scheduleAutoListenAfterPause()
+            } else {
+                VoiceWakeService.resume(getApplication())
+            }
+            return
+        }
         shouldAutoResumeListening = autoResume
         speakWithSelectedVoice(reply, prefs)
+    }
+
+    private fun isInternetAvailable(context: Context): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun formatOfflineFallbackReply(context: Context, language: SpeechLanguage): String = when (language) {
+        SpeechLanguage.TAMIL_IN -> context.getString(R.string.offline_fallback_ta)
+        SpeechLanguage.TANGLISH -> context.getString(R.string.offline_fallback_tanglish)
+        SpeechLanguage.ENGLISH_IN -> context.getString(R.string.offline_fallback_en)
+    }
+
+    private fun isConversationStopPhrase(primary: String, alternatives: List<String>): Boolean {
+        val stopWords = setOf(
+            "stop",
+            "stop listening",
+            "podhum",
+            "pothum",
+            "podum",
+            "bye",
+            "goodbye",
+            "ok bye",
+            "okay bye",
+            "bye pangu",
+            "போதும்",
+            "நிறுத்து",
+            "பை"
+        )
+        return (listOf(primary) + alternatives).any { candidate ->
+            val norm = candidate.trim().lowercase(Locale.ROOT).trim('.', ',', '!', '?')
+            norm in stopWords
+        }
+    }
+
+    private fun parseLocalTorchTarget(primary: String, alternatives: List<String>): String? {
+        val candidates = (listOf(primary) + alternatives).map { it.trim().lowercase(Locale.ROOT) }
+        for (text in candidates) {
+            val mentionsTorch = text.contains("torch") || text.contains("flashlight") ||
+                text.contains("flash light") || text.contains("டார்ச்")
+            if (!mentionsTorch) continue
+            val isOff = text.contains("off") || text.contains("anai") ||
+                text.contains("அணை") || text.contains("ஆஃப்") || text.contains("ஆப்")
+            if (isOff) return "off"
+            val isOn = Regex("""\bon\b""").containsMatchIn(text) || text.contains("podu") ||
+                text.contains("போடு") || text.contains("ஆன்") || text.contains("turn on")
+            if (isOn) return "on"
+        }
+        return null
     }
 
     override fun onCleared() {

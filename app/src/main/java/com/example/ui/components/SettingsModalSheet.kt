@@ -38,9 +38,12 @@ import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.RingVolume
+import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.StickyNote2
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.VolumeMute
 import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.rounded.Close
@@ -114,6 +117,7 @@ fun SettingsModalSheet(
     onReadNotificationsChanged: (Boolean) -> Unit,
     onPrivacyModeChanged: (Boolean) -> Unit,
     onLiveModeChanged: (Boolean) -> Unit,
+    onBriefModeChanged: (Boolean) -> Unit,
     onBatteryAlertsChanged: (Boolean) -> Unit,
     onAnnounceCallsChanged: (Boolean) -> Unit,
     onUserNameSaved: (String) -> Unit,
@@ -137,6 +141,9 @@ fun SettingsModalSheet(
     onOpenMemoryVault: () -> Unit,
     onOpenQuickNotes: () -> Unit,
     onCancelReminder: (Int) -> Unit,
+    backupFeedback: String,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
     onPlayBriefing: () -> Unit,
     onDismiss: () -> Unit
@@ -270,6 +277,21 @@ fun SettingsModalSheet(
                 checked = preferences.liveConversationMode,
                 onCheckedChange = onLiveModeChanged,
                 testTag = "toggle_live_mode"
+            )
+
+            HorizontalDivider(
+                color = Color.White.copy(alpha = 0.06f),
+                thickness = 0.75.dp,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+
+            SettingsToggleRow(
+                icon = Icons.Outlined.VolumeMute,
+                title = stringResource(R.string.setting_brief_mode_title),
+                description = stringResource(R.string.setting_brief_mode_desc),
+                checked = preferences.briefModeEnabled,
+                onCheckedChange = onBriefModeChanged,
+                testTag = "toggle_brief_mode"
             )
 
             HorizontalDivider(
@@ -632,6 +654,15 @@ fun SettingsModalSheet(
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            // 1-Click Local Backup (Export / Import JSON via Storage Access Framework — zero permissions)
+            LocalBackupSection(
+                feedback = backupFeedback,
+                onExport = onExportBackup,
+                onImport = onImportBackup
+            )
 
             Spacer(modifier = Modifier.height(22.dp))
 
@@ -1192,6 +1223,123 @@ private fun VaultMenuRow(
             tint = TextWhisper,
             modifier = Modifier.size(16.dp)
         )
+    }
+}
+
+@Composable
+private fun LocalBackupSection(
+    feedback: String,
+    onExport: () -> Unit,
+    onImport: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.SaveAlt,
+                contentDescription = null,
+                tint = AmberRadiance,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = stringResource(R.string.backup_section_title).uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    letterSpacing = 1.4.sp,
+                    color = TextWhisper
+                )
+            )
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Text(
+            text = if (feedback.isNotBlank()) feedback else stringResource(R.string.backup_section_subtitle),
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 11.5.sp,
+                color = if (feedback.isNotBlank()) {
+                    AmberChampagne.copy(alpha = 0.88f)
+                } else {
+                    TextSecondary.copy(alpha = 0.72f)
+                }
+            ),
+            modifier = Modifier.testTag("backup_status_text")
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(ObsidianElevated)
+                    .border(0.75.dp, ObsidianGlassBorder.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                    .clickable(onClick = onExport)
+                    .testTag("backup_export_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.SaveAlt,
+                        contentDescription = null,
+                        tint = AmberChampagne,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.backup_export_action),
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextPrimary
+                        ),
+                        maxLines = 1
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(ObsidianGlass)
+                    .border(0.75.dp, ObsidianGlassBorder.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                    .clickable(onClick = onImport)
+                    .testTag("backup_import_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.UploadFile,
+                        contentDescription = null,
+                        tint = MercurySilver,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.backup_import_action),
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextPrimary
+                        ),
+                        maxLines = 1
+                    )
+                }
+            }
+        }
     }
 }
 

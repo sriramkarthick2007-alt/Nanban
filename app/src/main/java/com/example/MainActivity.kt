@@ -74,9 +74,11 @@ class MainActivity : ComponentActivity() {
 
     private fun handleWakeLaunchIntent(intent: Intent?) {
         if (intent?.getBooleanExtra(VoiceWakeService.EXTRA_START_LISTENING, false) == true) {
+            val trailingCommand = intent.getStringExtra(VoiceWakeService.EXTRA_WAKE_COMMAND).orEmpty().trim()
             intent.removeExtra(VoiceWakeService.EXTRA_START_LISTENING)
+            intent.removeExtra(VoiceWakeService.EXTRA_WAKE_COMMAND)
             if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
-                assistantViewModel.startListeningFromWake()
+                assistantViewModel.startListeningFromWake(trailingCommand)
             } else {
                 assistantViewModel.onPermissionDenied()
             }

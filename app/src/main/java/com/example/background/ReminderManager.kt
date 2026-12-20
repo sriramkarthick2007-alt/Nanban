@@ -115,6 +115,31 @@ class ReminderManager(private val context: Context) {
         saveAll(loadAll().filterNot { it.id == id })
     }
 
+    fun restoreReminders(reminders: List<LocalReminder>): List<LocalReminder> {
+        ensureChannel()
+        val now = System.currentTimeMillis()
+        // Cancel any previously scheduled alarms before replacing.
+        loadAll().forEach { cancelReminder(it.id) }
+        val future = reminders
+            .filter { it.id != 0 && it.message.isNotBlank() && it.triggerAtMillis > now + 5_000L }
+            .distinctBy { it.id }
+            .sortedBy { it.triggerAtMillis }
+            .take(25)
+        saveAll(future)
+        future.forEach { reminder ->
+            try {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    reminder.triggerAtMillis,
+                    buildPendingIntent(reminder)
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to reschedule restored reminder", e)
+            }
+        }
+        return future
+    }
+
     private fun buildPendingIntent(reminder: LocalReminder): PendingIntent {
         val intent = Intent(appContext, ReminderReceiver::class.java).apply {
             putExtra(EXTRA_REMINDER_ID, reminder.id)

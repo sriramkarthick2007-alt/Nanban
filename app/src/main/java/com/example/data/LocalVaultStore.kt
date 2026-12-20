@@ -79,6 +79,16 @@ class LocalJsonEntryStore(
         return updated
     }
 
+    fun replaceAll(entries: List<VaultNoteEntry>): List<VaultNoteEntry> {
+        val cleaned = entries
+            .filter { it.text.isNotBlank() }
+            .distinctBy { it.id }
+            .sortedByDescending { it.timestampMillis }
+            .take(maxEntries)
+        saveAll(cleaned)
+        return cleaned
+    }
+
     private fun saveAll(entries: List<VaultNoteEntry>) {
         val array = JSONArray()
         entries.forEach { e ->
@@ -106,6 +116,7 @@ class MemoryVaultStore(context: Context) {
     fun add(fact: String): List<VaultNoteEntry> = delegate.add(fact)
     fun update(id: String, newFact: String): List<VaultNoteEntry> = delegate.update(id, newFact)
     fun delete(id: String): List<VaultNoteEntry> = delegate.delete(id)
+    fun replaceAll(entries: List<VaultNoteEntry>): List<VaultNoteEntry> = delegate.replaceAll(entries)
 
     fun buildPromptContext(maxItems: Int = 20): String {
         val items = delegate.loadAll().take(maxItems)
@@ -126,6 +137,7 @@ class QuickNotesStore(context: Context) {
     fun add(note: String): List<VaultNoteEntry> = delegate.add(note)
     fun update(id: String, newNote: String): List<VaultNoteEntry> = delegate.update(id, newNote)
     fun delete(id: String): List<VaultNoteEntry> = delegate.delete(id)
+    fun replaceAll(entries: List<VaultNoteEntry>): List<VaultNoteEntry> = delegate.replaceAll(entries)
 }
 
 sealed class VaultNotesCommand {

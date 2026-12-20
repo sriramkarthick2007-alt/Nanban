@@ -174,6 +174,22 @@ fun AssistantScreen(
         }
     }
 
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBackup(uri)
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importBackup(uri)
+        }
+    }
+
     val onCameraButtonTapped = {
         val granted = ContextCompat.checkSelfPermission(
             context,
@@ -814,6 +830,7 @@ fun AssistantScreen(
                 onReadNotificationsChanged = viewModel::setReadNotificationsAloud,
                 onPrivacyModeChanged = viewModel::setPrivacyMode,
                 onLiveModeChanged = viewModel::setLiveConversationMode,
+                onBriefModeChanged = viewModel::setBriefModeEnabled,
                 onBatteryAlertsChanged = viewModel::setBatteryAlertsEnabled,
                 onAnnounceCallsChanged = { enabled ->
                     if (!enabled) {
@@ -861,6 +878,13 @@ fun AssistantScreen(
                 onOpenMemoryVault = viewModel::openMemoryVault,
                 onOpenQuickNotes = viewModel::openQuickNotes,
                 onCancelReminder = viewModel::cancelReminder,
+                backupFeedback = state.backupFeedback,
+                onExportBackup = {
+                    exportBackupLauncher.launch("pangu_backup.json")
+                },
+                onImportBackup = {
+                    importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                },
                 onOpenNotificationAccess = {
                     val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

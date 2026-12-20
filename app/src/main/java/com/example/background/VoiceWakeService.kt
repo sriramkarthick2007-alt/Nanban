@@ -8,8 +8,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
@@ -30,58 +28,156 @@ import com.example.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
 
 private const val TAG = "VoiceWakeService"
 private const val CHANNEL_ID = "personal_ai_wake_channel"
 private const val NOTIFICATION_ID = 4201
 private const val WAKE_LOCK_TAG = "PersonalAI:WakeChimeLock"
 private const val WAKE_LOCK_TIMEOUT_MS = 4_000L
+private const val WAKE_COOLDOWN_MS = 3_000L
+private const val FAST_RESTART_DELAY_MS = 350L
+private const val CALL_BACKOFF_DELAY_MS = 2_500L
+private const val EXTRA_ENABLE_LANGUAGE_SWITCH = "android.speech.extra.ENABLE_LANGUAGE_SWITCH"
+private const val EXTRA_ADDITIONAL_LANGUAGES = "android.speech.extra.ADDITIONAL_LANGUAGES"
+private const val LANGUAGE_SWITCH_BALANCED = "balanced"
 
 /**
  * Persistent foreground service (type = microphone) for hands-free wake word detection.
  *
- * Uses Android's built-in SpeechRecognizer with audio-focus yielding and adaptive backoff
- * so it runs safely without extra SDK keys or runaway battery drain.
- *
- * Offline engine swap-in note (Picovoice Porcupine / PocketSphinx):
- * Replace `startSpeechRecognizerLoop()` with a lightweight AudioRecord PCM loop feeding
- * frames into `porcupineManager.process(pcm)` or PocketSphinx `SpeechRecognizer`. On a
- * keyword match, call `onWakeWordDetected()` to chime, wake the screen, and open listening UI.
+ * Improvements:
+ * - Reuses a single SpeechRecognizer across normal silence/no-match loops (no audio pipeline churn).
+ * - Uses valid BCP-47 `.sttLocaleTag` (`ta-IN`/`en-IN`) with Android 14+ bilingual auto-switching
+ *   and automatic `ta-IN <-> en-IN` fallback on unsupported-language errors.
+ * - Never ducks Spotify/YouTube continuously with ambient audio focus; pauses automatically during
+ *   phone/VoIP calls (`AudioManager.mode`).
+ * - Inspects top-5 N-best recognition candidates with whole-word phonetic matching for
+ *   "Pangu" and "Vanakkam", debounced with a 3s cooldown.
+ * - Supports one-shot wake + trailing command passthrough (e.g., "Hey Pangu, light on pannu").
  */
 class VoiceWakeService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
     private var audioManager: AudioManager? = null
-    private var audioFocusRequest: AudioFocusRequest? = null
     private var isPausedForActiveSession = false
+    private var isPausedForCall = false
+    private var isListeningActive = false
     private var consecutiveErrors = 0
+    private var lastWakeTriggerMs = 0L
     private var isDestroyed = false
+    private var localeOverride: String? = null
 
+    private data class WakeMatch(val phrase: String, val trailingCommand: String)
+
+    // Ordered longest-first so prefixes like "hey pangu" are stripped cleanly before "pangu".
     private val wakePhrases = listOf(
-        "pangu",
         "hey pangu",
-        "பங்கு",
+        "hi pangu",
+        "ok pangu",
+        "okay pangu",
+        "hello pangu",
+        "ஹே பங்கு",
         "personal ai",
         "hey personal",
         "hey ai",
         "ok ai",
         "okay ai",
         "vanakkam",
-        "வணக்கம்"
+        "vanakam",
+        "வணக்கம்",
+        "pangoo",
+        "pangu",
+        "pango",
+        "panku",
+        "bungu",
+        "bango",
+        "பங்கூ",
+        "பங்கு"
     )
 
-    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
-        when (change) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                Log.d(TAG, "Audio focus lost ($change); pausing wake loop.")
-                stopRecognizerOnly()
+    private val recognitionListener = object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {
+            isListeningActive = true
+        }
+
+        override fun onBeginningOfSpeech() = Unit
+        override fun onRmsChanged(rmsdB: Float) = Unit
+        override fun onBufferReceived(buffer: ByteArray?) = Unit
+        override fun onEndOfSpeech() {
+            isListeningActive = false
+        }
+
+        override fun onEvent(eventType: Int, params: Bundle?) = Unit
+
+        override fun onPartialResults(partialResults: Bundle?) {
+            if (isDestroyed || isPausedForActiveSession) return
+            val candidates = extractCandidates(partialResults)
+            val match = findWakeMatch(candidates) ?: return
+            // Only trigger early on partial if there is no long trailing command still being spoken,
+            // or if it's a bare wake word / short phrase; wait slightly longer when user keeps speaking.
+            if (match.trailingCommand.isBlank()) {
+                consecutiveErrors = 0
+                onWakeWordDetected(trailingCommand = "")
             }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                if (!isPausedForActiveSession && !isDestroyed) {
-                    scheduleNextListen(delayMs = 800L)
+        }
+
+        override fun onResults(results: Bundle?) {
+            isListeningActive = false
+            if (isDestroyed || isPausedForActiveSession) return
+            val candidates = extractCandidates(results)
+            consecutiveErrors = 0
+            val match = findWakeMatch(candidates)
+            if (match != null) {
+                onWakeWordDetected(trailingCommand = match.trailingCommand)
+            } else {
+                scheduleNextListen(delayMs = FAST_RESTART_DELAY_MS)
+            }
+        }
+
+        override fun onError(error: Int) {
+            isListeningActive = false
+            if (isDestroyed || isPausedForActiveSession) return
+
+            if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                Log.e(TAG, "Microphone permission revoked; stopping wake service.")
+                stopSelf()
+                return
+            }
+
+            // Fall back ta-IN <-> en-IN if the active locale is unavailable on device.
+            if (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+            ) {
+                val current = localeOverride ?: NotificationStore.getSpeechLanguage(this@VoiceWakeService).sttLocaleTag
+                localeOverride = if (current == "ta-IN") "en-IN" else "ta-IN"
+                Log.w(TAG, "Locale $current unavailable (err=$error); switching wake recognizer to $localeOverride")
+                destroyRecognizer()
+                scheduleNextListen(delayMs = 500L)
+                return
+            }
+
+            when (error) {
+                SpeechRecognizer.ERROR_NO_MATCH,
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                    consecutiveErrors = 0
+                    // Reuse existing SpeechRecognizer instance for minimal dead zone.
+                    scheduleNextListen(delayMs = FAST_RESTART_DELAY_MS)
+                }
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                SpeechRecognizer.ERROR_AUDIO,
+                SpeechRecognizer.ERROR_CLIENT,
+                SpeechRecognizer.ERROR_SERVER -> {
+                    consecutiveErrors = (consecutiveErrors + 1).coerceAtMost(5)
+                    destroyRecognizer()
+                    val backoffMs = (1_200L * consecutiveErrors).coerceAtMost(5_000L)
+                    Log.w(TAG, "Hard wake STT error=$error; recreating recognizer in ${backoffMs}ms")
+                    scheduleNextListen(delayMs = backoffMs)
+                }
+                else -> {
+                    consecutiveErrors = (consecutiveErrors + 1).coerceAtMost(5)
+                    val backoffMs = (900L * consecutiveErrors).coerceAtMost(4_000L)
+                    scheduleNextListen(delayMs = backoffMs)
                 }
             }
         }
@@ -102,20 +198,21 @@ class VoiceWakeService : Service() {
             }
             ACTION_PAUSE -> {
                 isPausedForActiveSession = true
-                stopRecognizerOnly()
-                abandonAudioFocus()
+                cancelListeningOnly()
+                updateOngoingNotification(getString(R.string.wake_notification_paused))
                 return START_STICKY
             }
             ACTION_RESUME -> {
                 isPausedForActiveSession = false
                 if (_isRunning.value) {
-                    scheduleNextListen(delayMs = 700L)
+                    updateOngoingNotification(getString(R.string.wake_notification_text))
+                    scheduleNextListen(delayMs = 600L)
                 }
                 return START_STICKY
             }
         }
 
-        val notification = buildOngoingNotification()
+        val notification = buildOngoingNotification(getString(R.string.wake_notification_text))
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         } else {
@@ -126,8 +223,10 @@ class VoiceWakeService : Service() {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
             _isRunning.value = true
             isPausedForActiveSession = false
+            isPausedForCall = false
             consecutiveErrors = 0
-            scheduleNextListen(delayMs = 400L)
+            localeOverride = null
+            scheduleNextListen(delayMs = 350L)
         } catch (e: SecurityException) {
             Log.e(TAG, "Missing microphone permission for foreground service", e)
             _isRunning.value = false
@@ -149,8 +248,7 @@ class VoiceWakeService : Service() {
         isDestroyed = true
         _isRunning.value = false
         mainHandler.removeCallbacksAndMessages(null)
-        stopRecognizerOnly()
-        abandonAudioFocus()
+        destroyRecognizer()
         super.onDestroy()
     }
 
@@ -164,104 +262,133 @@ class VoiceWakeService : Service() {
         startSpeechRecognizerLoop()
     }
 
+    private fun isPhoneOrVoipCallActive(): Boolean {
+        val mode = audioManager?.mode ?: AudioManager.MODE_NORMAL
+        return mode == AudioManager.MODE_IN_CALL ||
+            mode == AudioManager.MODE_IN_COMMUNICATION ||
+            mode == AudioManager.MODE_RINGTONE
+    }
+
     private fun startSpeechRecognizerLoop() {
         if (isDestroyed || isPausedForActiveSession) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             Log.w(TAG, "SpeechRecognizer unavailable on device; idling wake service.")
             return
         }
-        if (!requestAmbientAudioFocus()) {
-            scheduleNextListen(delayMs = 2_500L)
+
+        // Back off cleanly during phone or VoIP calls without touching music audio focus.
+        if (isPhoneOrVoipCallActive()) {
+            if (!isPausedForCall) {
+                isPausedForCall = true
+                cancelListeningOnly()
+                updateOngoingNotification(getString(R.string.wake_notification_call_paused))
+            }
+            scheduleNextListen(delayMs = CALL_BACKOFF_DELAY_MS)
             return
+        } else if (isPausedForCall) {
+            isPausedForCall = false
+            updateOngoingNotification(getString(R.string.wake_notification_text))
         }
 
-        stopRecognizerOnly()
-
         try {
-            val sr = SpeechRecognizer.createSpeechRecognizer(this)
-            speechRecognizer = sr
-            sr.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) = Unit
-                override fun onBeginningOfSpeech() = Unit
-                override fun onRmsChanged(rmsdB: Float) = Unit
-                override fun onBufferReceived(buffer: ByteArray?) = Unit
-                override fun onEndOfSpeech() = Unit
-                override fun onEvent(eventType: Int, params: Bundle?) = Unit
-
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val text = extractTranscript(partialResults)
-                    if (matchesWakePhrase(text)) {
-                        consecutiveErrors = 0
-                        onWakeWordDetected()
-                    }
+            val sr = ensureRecognizer()
+            if (isListeningActive) {
+                try {
+                    sr.cancel()
+                } catch (_: Exception) {
                 }
+                isListeningActive = false
+            }
 
-                override fun onResults(results: Bundle?) {
-                    val text = extractTranscript(results)
-                    consecutiveErrors = 0
-                    if (matchesWakePhrase(text)) {
-                        onWakeWordDetected()
-                    } else {
-                        scheduleNextListen(delayMs = 650L)
-                    }
-                }
+            val primaryLocale = localeOverride ?: NotificationStore.getSpeechLanguage(this).sttLocaleTag
+            val secondaryLocales = if (primaryLocale == "en-IN") {
+                arrayListOf("ta-IN")
+            } else {
+                arrayListOf("en-IN")
+            }
 
-                override fun onError(error: Int) {
-                    if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                        Log.e(TAG, "Microphone permission revoked; stopping wake service.")
-                        stopSelf()
-                        return
-                    }
-                    consecutiveErrors = (consecutiveErrors + 1).coerceAtMost(5)
-                    val backoffMs = when (error) {
-                        SpeechRecognizer.ERROR_NO_MATCH,
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 700L
-                        else -> (800L * consecutiveErrors).coerceAtMost(4_000L)
-                    }
-                    scheduleNextListen(delayMs = backoffMs)
-                }
-            })
-
-            val languageTag = NotificationStore.getSpeechLanguage(this).bcp47
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                 )
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, primaryLocale)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, primaryLocale)
+                putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
+                putStringArrayListExtra(EXTRA_ADDITIONAL_LANGUAGES, secondaryLocales)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1_500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_200L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    putExtra(EXTRA_ENABLE_LANGUAGE_SWITCH, LANGUAGE_SWITCH_BALANCED)
+                }
             }
             sr.startListening(intent)
         } catch (e: Exception) {
             Log.e(TAG, "Error starting background wake recognizer", e)
+            destroyRecognizer()
             consecutiveErrors = (consecutiveErrors + 1).coerceAtMost(5)
-            scheduleNextListen(delayMs = 2_000L)
+            scheduleNextListen(delayMs = (1_200L * consecutiveErrors).coerceAtMost(5_000L))
         }
     }
 
-    private fun extractTranscript(bundle: Bundle?): String =
-        bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            ?.firstOrNull()
-            ?.trim()
-            ?.lowercase()
-            .orEmpty()
-
-    private fun matchesWakePhrase(transcript: String): Boolean {
-        if (transcript.isEmpty()) return false
-        return wakePhrases.any { phrase -> phrase in transcript }
+    private fun ensureRecognizer(): SpeechRecognizer {
+        speechRecognizer?.let { return it }
+        return SpeechRecognizer.createSpeechRecognizer(this).also { sr ->
+            sr.setRecognitionListener(recognitionListener)
+            speechRecognizer = sr
+        }
     }
 
-    private fun onWakeWordDetected() {
-        Log.d(TAG, "Wake word detected!")
+    private fun extractCandidates(bundle: Bundle?): List<String> =
+        bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+
+    private fun findWakeMatch(candidates: List<String>): WakeMatch? {
+        for (raw in candidates) {
+            val lower = raw.lowercase(Locale.ROOT)
+            for (phrase in wakePhrases) {
+                val pattern = buildWholeWordPattern(phrase)
+                val match = pattern.find(lower) ?: continue
+                val afterIdx = match.range.last + 1
+                val trailing = if (afterIdx < raw.length) {
+                    raw.substring(afterIdx).trim(' ', ',', '.', '!', '?', ':', '-', ';')
+                } else {
+                    ""
+                }
+                return WakeMatch(phrase = phrase, trailingCommand = trailing)
+            }
+        }
+        return null
+    }
+
+    private fun buildWholeWordPattern(phrase: String): Regex {
+        val escaped = Regex.escape(phrase)
+        // Use boundary guards compatible with both Latin and Tamil Unicode scripts.
+        return Regex("""(?<!\p{L})$escaped(?!\p{L})""")
+    }
+
+    private fun onWakeWordDetected(trailingCommand: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastWakeTriggerMs < WAKE_COOLDOWN_MS) {
+            Log.d(TAG, "Wake trigger debounced (${now - lastWakeTriggerMs}ms since last trigger).")
+            return
+        }
+        lastWakeTriggerMs = now
+        Log.d(TAG, "Wake word detected! trailingCommand='$trailingCommand'")
+
         isPausedForActiveSession = true
-        stopRecognizerOnly()
-        abandonAudioFocus()
+        cancelListeningOnly()
+        updateOngoingNotification(getString(R.string.wake_detected_title))
 
         wakeScreenBriefly()
         playSubtleChime()
-        launchAssistantListening()
+        launchAssistantListening(trailingCommand)
     }
 
     private fun wakeScreenBriefly() {
@@ -279,79 +406,59 @@ class VoiceWakeService : Service() {
     }
 
     private fun playSubtleChime() {
+        val ringerMode = audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
+        if (ringerMode == AudioManager.RINGER_MODE_SILENT) return
         mainHandler.post {
             try {
                 val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 42)
-                tone.startTone(ToneGenerator.TONE_PROP_ACK, 180)
+                tone.startTone(ToneGenerator.TONE_PROP_ACK, 160)
                 mainHandler.postDelayed({
                     try {
                         tone.release()
                     } catch (_: Exception) {
                     }
-                }, 260L)
+                }, 240L)
             } catch (e: Exception) {
                 Log.w(TAG, "Unable to play wake chime", e)
             }
         }
     }
 
-    private fun launchAssistantListening() {
+    private fun launchAssistantListening(trailingCommand: String) {
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             putExtra(EXTRA_START_LISTENING, true)
+            if (trailingCommand.isNotBlank()) {
+                putExtra(EXTRA_WAKE_COMMAND, trailingCommand)
+            }
         }
         try {
             startActivity(launchIntent)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to launch MainActivity from wake service", e)
             isPausedForActiveSession = false
+            updateOngoingNotification(getString(R.string.wake_notification_text))
             scheduleNextListen(delayMs = 1_500L)
         }
     }
 
-    private fun requestAmbientAudioFocus(): Boolean {
-        val am = audioManager ?: return true
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val req = audioFocusRequest ?: AudioFocusRequest.Builder(
-                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-            )
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setOnAudioFocusChangeListener(focusChangeListener, mainHandler)
-                .build()
-                .also { audioFocusRequest = it }
-            am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        } else {
-            @Suppress("DEPRECATION")
-            am.requestAudioFocus(
-                focusChangeListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-            ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        }
-    }
-
-    private fun abandonAudioFocus() {
-        val am = audioManager ?: return
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
-            } else {
-                @Suppress("DEPRECATION")
-                am.abandonAudioFocus(focusChangeListener)
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun stopRecognizerOnly() {
+    private fun cancelListeningOnly() {
         mainHandler.removeCallbacks(listenRunnable)
+        isListeningActive = false
+        speechRecognizer?.let {
+            try {
+                it.cancel()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun destroyRecognizer() {
+        mainHandler.removeCallbacks(listenRunnable)
+        isListeningActive = false
         speechRecognizer?.let {
             try {
                 it.cancel()
@@ -377,7 +484,15 @@ class VoiceWakeService : Service() {
         }
     }
 
-    private fun buildOngoingNotification(): Notification {
+    private fun updateOngoingNotification(statusText: String) {
+        try {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            nm.notify(NOTIFICATION_ID, buildOngoingNotification(statusText))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun buildOngoingNotification(statusText: String): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -399,9 +514,9 @@ class VoiceWakeService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_nanban_tile)
             .setContentTitle(getString(R.string.header_title))
-            .setContentText(getString(R.string.wake_notification_text))
+            .setContentText(statusText)
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -416,6 +531,7 @@ class VoiceWakeService : Service() {
         const val ACTION_PAUSE = "com.example.action.PAUSE_WAKE_SERVICE"
         const val ACTION_RESUME = "com.example.action.RESUME_WAKE_SERVICE"
         const val EXTRA_START_LISTENING = "extra_start_listening"
+        const val EXTRA_WAKE_COMMAND = "extra_wake_command"
 
         private val _isRunning = MutableStateFlow(false)
         val isRunningFlow: StateFlow<Boolean> = _isRunning.asStateFlow()
