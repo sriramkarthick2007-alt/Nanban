@@ -79,4 +79,19 @@
     <string name="debug_sample_save_key">என் பைக் சாவி டேபிள்ல இருக்கு</string>
     <string name="debug_sample_save_petrol">I spent 200 rupees on petrol today</string>
     <string name="debug_sample_recall_key">என் பைக் சாவி எங்க இருக்கு?</string>
+    <string name="api_key_section_title">Gemini API Key</string>
+    <string name="api_key_placeholder">Paste AIza… key</string>
+    <string name="api_key_saved_placeholder">Saved • Tap Save to replace</string>
+    <string name="api_key_status_saved">Encrypted on device (%1$s)</string>
+    <string name="api_key_status_build">Using build-time key</string>
+    <string name="api_key_status_missing">Not configured • Required for AI routing</string>
+    <string name="api_key_save_action">Save Key</string>
+    <string name="api_key_clear_action">Clear</string>
+    <string name="api_key_saved_feedback">Key saved securely on device</string>
+    <string name="api_key_cleared_feedback">Saved key removed</string>
+    <string name="api_key_save_failed">Could not save key on this device</string>
+    <string name="cd_api_key_toggle_visibility">Toggle API key visibility</string>
+    <string name="cd_api_key_clear">Clear saved API key</string>
+    <string name="error_missing_api_key">Add your Gemini API key in Preferences to continue.</string>
+    <string name="action_open_preferences">Open Preferences</string>
 </resources>

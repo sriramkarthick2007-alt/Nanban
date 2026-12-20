@@ -15,7 +15,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
 import com.example.background.VoiceWakeService
-import com.example.data.configureAppCheck
 import com.example.ui.AssistantScreen
 import com.example.ui.AssistantViewModel
 import com.example.ui.theme.PersonalAiTheme
@@ -39,10 +38,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // STEP 1: Configure Firebase App Check with launch intent before any UI or ViewModels.
-        configureAppCheck(this, intent)
-
-        // STEP 2: Allow the wake word service to briefly illuminate the screen on wake.
+        // Allow the wake word service to briefly illuminate the screen on wake.
         configureWakeScreenFlags()
 
         // STEP 3: Full-bleed dark edge-to-edge obsidian canvas.

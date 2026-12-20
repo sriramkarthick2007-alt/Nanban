@@ -1,46 +1,33 @@
 package com.example.data
 
 import android.util.Log
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.Content
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 private const val TAG = "AssistantAiRepository"
+private const val GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+private const val PRIMARY_MODEL = "gemini-3.5-flash-lite"
+private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
-
-private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
-private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
-private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
-    "unavailable",
-    "overloaded",
-    "high demand",
-    "resource exhausted",
-    "resource_exhausted",
-    "quota",
-    "rate limit",
-    "too many requests",
-    "deadline exceeded",
-)
+private const val PLACEHOLDER_API_KEY = "MY_GEMINI_API_KEY"
+private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
 data class RoutedCommand(
     val type: String,
@@ -52,6 +39,18 @@ data class RoutedCommand(
     val memoryValue: String = "",
     val timestamp: String = ""
 )
+
+private data class ChatTurn(
+    val role: String,
+    val text: String
+)
+
+class MissingApiKeyException(message: String) : IllegalStateException(message)
+
+private class GeminiHttpException(
+    val statusCode: Int,
+    message: String
+) : IOException(message)
 
 private const val ROUTER_SYSTEM_PROMPT = """
 You are Personal AI, a Smart Action Router and warm personal voice assistant for a user in Madurai, India.
@@ -82,100 +81,242 @@ Examples:
 - Input: "என் பைக் சாவி எங்க இருக்கு?" -> {"type":"action","action":"recall_memory","target":"bike key","memory_key":"bike key","memory_value":"","timestamp":"","spoken_reply":"Check pandren..."}
 """
 
-class AssistantAiRepository {
-    private val conversationHistory = mutableListOf<Content>()
+/**
+ * Direct Gemini REST API client using OkHttp and a runtime-supplied API key
+ * (resolved from encrypted SharedPreferences first, then BuildConfig).
+ */
+class AssistantAiRepository(
+    private val apiKeyProvider: () -> String
+) {
+    private val conversationHistory = mutableListOf<ChatTurn>()
 
-    private val actionRouterSchema = Schema.obj(
-        properties = mapOf(
-            "type" to Schema.enumeration(
-                values = listOf("action", "chat"),
-                description = "Whether the command triggers a device or memory action, or normal chat."
-            ),
-            "action" to Schema.enumeration(
-                values = listOf(
-                    "open_app",
-                    "set_alarm",
-                    "toggle_torch",
-                    "volume",
-                    "read_notifications",
-                    "save_memory",
-                    "recall_memory",
-                    "none"
-                ),
-                description = "The routed assistant action or none for chat."
-            ),
-            "target" to Schema.string(
-                description = "Normalized parameter such as youtube, 06:00, on/off, up/down/mute, memory key, or empty string."
-            ),
-            "memory_key" to Schema.string(
-                description = "Short searchable key for save_memory or recall_memory, otherwise empty string."
-            ),
-            "memory_value" to Schema.string(
-                description = "Fact or value to persist for save_memory, otherwise empty string."
-            ),
-            "timestamp" to Schema.string(
-                description = "Timestamp string for save_memory, otherwise empty string."
-            ),
-            "spoken_reply" to Schema.string(
-                description = "Short, friendly natural Tanglish reply to speak aloud via TTS without markdown or emojis."
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun resolveApiKey(): String {
+        val key = apiKeyProvider().trim()
+        if (key.isEmpty() || key == PLACEHOLDER_API_KEY) {
+            throw MissingApiKeyException(
+                "Please add your Gemini API key in Preferences to use AI commands."
+            )
+        }
+        return key
+    }
+
+    private fun buildResponseSchema(): JSONObject = JSONObject().apply {
+        put("type", "OBJECT")
+        put(
+            "properties",
+            JSONObject().apply {
+                put(
+                    "type",
+                    JSONObject().apply {
+                        put("type", "STRING")
+                        put("enum", JSONArray(listOf("action", "chat")))
+                        put("description", "Whether the command triggers a device or memory action, or normal chat.")
+                    }
+                )
+                put(
+                    "action",
+                    JSONObject().apply {
+                        put("type", "STRING")
+                        put(
+                            "enum",
+                            JSONArray(
+                                listOf(
+                                    "open_app",
+                                    "set_alarm",
+                                    "toggle_torch",
+                                    "volume",
+                                    "read_notifications",
+                                    "save_memory",
+                                    "recall_memory",
+                                    "none"
+                                )
+                            )
+                        )
+                        put("description", "The routed assistant action or none for chat.")
+                    }
+                )
+                put(
+                    "target",
+                    JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Normalized parameter such as youtube, 06:00, on/off, up/down/mute, memory key, or empty string.")
+                    }
+                )
+                put(
+                    "memory_key",
+                    JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Short searchable key for save_memory or recall_memory, otherwise empty string.")
+                    }
+                )
+                put(
+                    "memory_value",
+                    JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Fact or value to persist for save_memory, otherwise empty string.")
+                    }
+                )
+                put(
+                    "timestamp",
+                    JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Timestamp string for save_memory, otherwise empty string.")
+                    }
+                )
+                put(
+                    "spoken_reply",
+                    JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Short, friendly natural Tanglish reply to speak aloud via TTS without markdown or emojis.")
+                    }
+                )
+            }
+        )
+        put(
+            "required",
+            JSONArray(
+                listOf(
+                    "type",
+                    "action",
+                    "target",
+                    "memory_key",
+                    "memory_value",
+                    "timestamp",
+                    "spoken_reply"
+                )
             )
         )
-    )
+    }
 
-    private fun routerConfig(level: ThinkingLevel) = generationConfig {
-        responseMimeType = "application/json"
-        responseSchema = actionRouterSchema
-        // maxOutputTokens is shared with internal thinking tokens; keep generous headroom.
-        maxOutputTokens = 4096
-        thinkingConfig = thinkingConfig {
-            thinkingLevel = level
+    private fun buildRequestBody(contents: List<ChatTurn>): String {
+        val contentsArray = JSONArray().apply {
+            contents.forEach { turn ->
+                put(
+                    JSONObject().apply {
+                        put("role", turn.role)
+                        put(
+                            "parts",
+                            JSONArray().put(
+                                JSONObject().put("text", turn.text)
+                            )
+                        )
+                    }
+                )
+            }
+        }
+
+        val payload = JSONObject().apply {
+            put(
+                "system_instruction",
+                JSONObject().put(
+                    "parts",
+                    JSONArray().put(
+                        JSONObject().put("text", ROUTER_SYSTEM_PROMPT.trimIndent())
+                    )
+                )
+            )
+            put("contents", contentsArray)
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("responseMimeType", "application/json")
+                    put("responseSchema", buildResponseSchema())
+                    put("maxOutputTokens", 1024)
+                    put("temperature", 0.3)
+                }
+            )
+        }
+        return payload.toString()
+    }
+
+    private suspend fun callGenerateContent(
+        model: String,
+        contents: List<ChatTurn>
+    ): String = withContext(Dispatchers.IO) {
+        val apiKey = resolveApiKey()
+        val url = "$GEMINI_API_BASE/$model:generateContent"
+        val body = buildRequestBody(contents).toRequestBody(JSON_MEDIA_TYPE)
+
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("x-goog-api-key", apiKey)
+            .addHeader("Content-Type", "application/json")
+            .post(body)
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            val rawResponse = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val errorMessage = extractApiErrorMessage(rawResponse, response.code)
+                throw GeminiHttpException(response.code, errorMessage)
+            }
+            extractGeneratedText(rawResponse)
         }
     }
 
-    private fun createModel(modelName: String, level: ThinkingLevel): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = modelName,
-            generationConfig = routerConfig(level),
-            systemInstruction = content { text(ROUTER_SYSTEM_PROMPT.trimIndent()) }
-        )
-
-    private val primaryModel by lazy {
-        // gemini-4-hydrogen defaults to HIGH and rejects MINIMAL with HTTP 400; LOW minimizes latency safely.
-        createModel(modelName = "gemini-4-hydrogen", level = ThinkingLevel.LOW)
+    private fun extractApiErrorMessage(rawBody: String, statusCode: Int): String {
+        return try {
+            val json = JSONObject(rawBody)
+            val msg = json.optJSONObject("error")?.optString("message").orEmpty()
+            if (msg.isNotBlank()) "Gemini API ($statusCode): $msg" else "Gemini API error ($statusCode)"
+        } catch (_: Exception) {
+            "Gemini API error ($statusCode)"
+        }
     }
 
-    private val fallbackModel by lazy {
-        createModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.MINIMAL)
+    private fun extractGeneratedText(rawBody: String): String {
+        val root = JSONObject(rawBody)
+        val candidates = root.optJSONArray("candidates")
+            ?: throw IllegalStateException("Gemini returned no candidates.")
+        if (candidates.length() == 0) {
+            throw IllegalStateException("Gemini returned an empty candidates list.")
+        }
+        val parts = candidates.getJSONObject(0)
+            .optJSONObject("content")
+            ?.optJSONArray("parts")
+            ?: throw IllegalStateException("Gemini returned no content parts.")
+
+        val buffer = StringBuilder()
+        for (i in 0 until parts.length()) {
+            val part = parts.getJSONObject(i)
+            val text = part.optString("text", "")
+            if (text.isNotEmpty()) buffer.append(text)
+        }
+        return buffer.toString().trim()
     }
 
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) return true
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+    private fun isTransientFailure(e: Exception): Boolean {
+        if (e is GeminiHttpException) {
+            return e.statusCode == 429 || e.statusCode == 503 || e.statusCode == 504
         }
         return false
     }
 
-    private suspend fun <T> runWithFallback(
-        block: suspend (GenerativeModel) -> T
-    ): T {
+    private suspend fun runWithFallback(contents: List<ChatTurn>): String {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
+            return withTimeout(PRIMARY_TIMEOUT_MS) {
+                callGenerateContent(PRIMARY_MODEL, contents)
+            }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary model hit transient error; falling back", e)
+            if (!isTransientFailure(e)) throw e
+            Log.w(TAG, "Primary model hit transient error (${e.message}); falling back")
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+        return withTimeout(FALLBACK_TIMEOUT_MS) {
+            callGenerateContent(FALLBACK_MODEL, contents)
+        }
     }
 
     suspend fun routeCommand(
@@ -195,25 +336,17 @@ class AssistantAiRepository {
             }
         }
 
-        val jsonString = runWithFallback { model ->
-            val chat = model.startChat(history = conversationHistory.toList())
-            val buffer = StringBuilder()
-            chat.sendMessageStream(promptWithHints).collect { chunk ->
-                buffer.append(chunk.text.orEmpty())
-            }
-            buffer.toString().trim()
-        }
-
+        val contents = conversationHistory + ChatTurn(role = "user", text = promptWithHints)
+        val jsonString = runWithFallback(contents)
         if (jsonString.isBlank()) {
             throw IllegalStateException("Router returned an empty JSON response.")
         }
 
-        // Parse raw structured JSON directly (no regex or markdown stripping).
         val json = JSONObject(jsonString)
         val routed = parseRoutedCommand(json, nowIso)
 
-        conversationHistory.add(content("user") { text(userText) })
-        conversationHistory.add(content("model") { text(json.toString()) })
+        conversationHistory.add(ChatTurn(role = "user", text = userText))
+        conversationHistory.add(ChatTurn(role = "model", text = json.toString()))
         if (conversationHistory.size > 12) {
             repeat(2) { conversationHistory.removeAt(0) }
         }
@@ -254,14 +387,7 @@ class AssistantAiRepository {
             }
         }
 
-        val jsonString = runWithFallback { model ->
-            val buffer = StringBuilder()
-            model.generateContentStream(synthesisPrompt).collect { chunk ->
-                buffer.append(chunk.text.orEmpty())
-            }
-            buffer.toString().trim()
-        }
-
+        val jsonString = runWithFallback(listOf(ChatTurn(role = "user", text = synthesisPrompt)))
         if (jsonString.isBlank()) {
             throw IllegalStateException("Memory recall returned an empty response.")
         }

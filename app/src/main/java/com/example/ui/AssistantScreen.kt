@@ -258,6 +258,7 @@ fun AssistantScreen(
                             AuroraMercuryRing(
                                 mode = state.orbMode,
                                 audioLevel = state.audioLevel,
+                                speechBeat = state.speechBeat,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -319,20 +320,45 @@ fun AssistantScreen(
                                 enter = fadeIn(tween(200)),
                                 exit = fadeOut(tween(160))
                             ) {
-                                Text(
-                                    text = state.errorMessage,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        color = SoftError.copy(alpha = 0.90f),
-                                        letterSpacing = 0.3.sp,
-                                        fontSize = 12.sp
-                                    ),
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .padding(bottom = 8.dp)
-                                        .testTag("error_whisper_text")
-                                )
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = state.errorMessage,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            color = SoftError.copy(alpha = 0.90f),
+                                            letterSpacing = 0.3.sp,
+                                            fontSize = 12.sp
+                                        ),
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .padding(bottom = if (state.isMissingApiKeyError) 4.dp else 8.dp)
+                                            .testTag("error_whisper_text")
+                                    )
+                                    if (state.isMissingApiKeyError) {
+                                        Box(
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    viewModel.openSettings()
+                                                }
+                                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                                .testTag("open_preferences_error_cta"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.action_open_preferences),
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    color = AmberChampagne,
+                                                    letterSpacing = 0.6.sp,
+                                                    fontSize = 12.sp
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -448,6 +474,11 @@ fun AssistantScreen(
                 notificationAccessGranted = state.notificationAccessGranted,
                 wakeServiceRunning = state.wakeServiceRunning,
                 savedMemories = state.savedMemories,
+                userApiKeyMasked = state.userApiKeyMasked,
+                hasBuildConfigApiKey = state.hasBuildConfigApiKey,
+                apiKeyFeedback = state.apiKeyFeedback,
+                onSaveApiKey = viewModel::saveApiKey,
+                onClearApiKey = viewModel::clearApiKey,
                 onAutoGreetChanged = viewModel::setAutoGreet,
                 onReadNotificationsChanged = viewModel::setReadNotificationsAloud,
                 onPrivacyModeChanged = viewModel::setPrivacyMode,

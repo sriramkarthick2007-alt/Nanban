@@ -20,14 +20,19 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.MarkChatUnread
 import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -37,20 +42,30 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -77,6 +92,11 @@ fun SettingsModalSheet(
     notificationAccessGranted: Boolean,
     wakeServiceRunning: Boolean,
     savedMemories: List<MemoryItem>,
+    userApiKeyMasked: String,
+    hasBuildConfigApiKey: Boolean,
+    apiKeyFeedback: String,
+    onSaveApiKey: (String) -> Unit,
+    onClearApiKey: () -> Unit,
     onAutoGreetChanged: (Boolean) -> Unit,
     onReadNotificationsChanged: (Boolean) -> Unit,
     onPrivacyModeChanged: (Boolean) -> Unit,
@@ -88,6 +108,9 @@ fun SettingsModalSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var apiKeyDraft by remember { mutableStateOf("") }
+    var apiKeyVisible by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -316,6 +339,32 @@ fun SettingsModalSheet(
                         .testTag("lang_ta_chip")
                 )
             }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            // Gemini API Key section (encrypted locally in private SharedPreferences)
+            GeminiApiKeySection(
+                draft = apiKeyDraft,
+                visible = apiKeyVisible,
+                userApiKeyMasked = userApiKeyMasked,
+                hasBuildConfigApiKey = hasBuildConfigApiKey,
+                feedback = apiKeyFeedback,
+                onDraftChanged = { apiKeyDraft = it },
+                onToggleVisible = { apiKeyVisible = !apiKeyVisible },
+                onSave = {
+                    keyboardController?.hide()
+                    if (apiKeyDraft.isNotBlank()) {
+                        onSaveApiKey(apiKeyDraft)
+                        apiKeyDraft = ""
+                        apiKeyVisible = false
+                    }
+                },
+                onClear = {
+                    keyboardController?.hide()
+                    apiKeyDraft = ""
+                    onClearApiKey()
+                }
+            )
 
             Spacer(modifier = Modifier.height(22.dp))
 
@@ -567,3 +616,192 @@ private fun LanguageSegmentChip(
         )
     }
 }
+
+@Composable
+private fun GeminiApiKeySection(
+    draft: String,
+    visible: Boolean,
+    userApiKeyMasked: String,
+    hasBuildConfigApiKey: Boolean,
+    feedback: String,
+    onDraftChanged: (String) -> Unit,
+    onToggleVisible: () -> Unit,
+    onSave: () -> Unit,
+    onClear: () -> Unit
+) {
+    val hasSavedUserKey = userApiKeyMasked.isNotBlank()
+    val statusText = when {
+        hasSavedUserKey -> stringResource(R.string.api_key_status_saved, userApiKeyMasked)
+        hasBuildConfigApiKey -> stringResource(R.string.api_key_status_build)
+        else -> stringResource(R.string.api_key_status_missing)
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Key,
+                contentDescription = null,
+                tint = if (hasSavedUserKey || hasBuildConfigApiKey) AmberRadiance else TextWhisper,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = stringResource(R.string.api_key_section_title).uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    letterSpacing = 1.4.sp,
+                    color = TextWhisper
+                )
+            )
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Text(
+            text = statusText,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 11.5.sp,
+                color = if (hasSavedUserKey || hasBuildConfigApiKey) {
+                    AmberChampagne.copy(alpha = 0.85f)
+                } else {
+                    TextSecondary.copy(alpha = 0.72f)
+                }
+            ),
+            modifier = Modifier.testTag("api_key_status_text")
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        OutlinedTextField(
+            value = draft,
+            onValueChange = onDraftChanged,
+            singleLine = true,
+            placeholder = {
+                Text(
+                    text = if (hasSavedUserKey) {
+                        stringResource(R.string.api_key_saved_placeholder)
+                    } else {
+                        stringResource(R.string.api_key_placeholder)
+                    },
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.sp,
+                        color = TextWhisper
+                    )
+                )
+            },
+            visualTransformation = if (visible) {
+                VisualTransformation.None
+            } else {
+                PasswordVisualTransformation()
+            },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(onDone = { onSave() }),
+            trailingIcon = {
+                IconButton(
+                    onClick = onToggleVisible,
+                    modifier = Modifier.testTag("api_key_visibility_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (visible) {
+                            Icons.Outlined.VisibilityOff
+                        } else {
+                            Icons.Outlined.Visibility
+                        },
+                        contentDescription = stringResource(R.string.cd_api_key_toggle_visibility),
+                        tint = TextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            },
+            shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = AmberRadiance.copy(alpha = 0.75f),
+                unfocusedBorderColor = ObsidianGlassBorder.copy(alpha = 0.6f),
+                focusedContainerColor = ObsidianGlass,
+                unfocusedContainerColor = ObsidianGlass,
+                focusedTextColor = TextPrimary,
+                unfocusedTextColor = TextPrimary,
+                cursorColor = AmberRadiance
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("gemini_api_key_input")
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val canSave = draft.isNotBlank()
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        if (canSave) AmberRadiance.copy(alpha = 0.22f) else ObsidianGlass
+                    )
+                    .border(
+                        0.75.dp,
+                        if (canSave) AmberRadiance.copy(alpha = 0.6f) else ObsidianGlassBorder.copy(alpha = 0.4f),
+                        RoundedCornerShape(14.dp)
+                    )
+                    .clickable(enabled = canSave, onClick = onSave)
+                    .testTag("save_api_key_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = stringResource(R.string.api_key_save_action),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (canSave) AmberChampagne else TextWhisper
+                    )
+                )
+            }
+
+            if (hasSavedUserKey) {
+                Box(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ObsidianGlass)
+                        .border(0.75.dp, ObsidianGlassBorder.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .clickable(onClick = onClear)
+                        .padding(horizontal = 18.dp)
+                        .testTag("clear_api_key_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(R.string.api_key_clear_action),
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.sp,
+                            color = TextSecondary
+                        )
+                    )
+                }
+            }
+        }
+
+        if (feedback.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = feedback,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    color = AmberChampagne.copy(alpha = 0.9f)
+                ),
+                modifier = Modifier.testTag("api_key_feedback_text")
+            )
+        }
+    }
+}
+

@@ -10,7 +10,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -36,7 +38,11 @@ import com.example.ui.theme.MercurySilver
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.SoftError
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 
 enum class OrbMode {
@@ -47,104 +53,278 @@ enum class OrbMode {
     ERROR
 }
 
+private const val SPECTRUM_BANDS = 48
+private const val ORGANIC_SEGMENTS = 128
+private const val RIPPLE_SEGMENTS = 96
+private const val BURST_POOL_SIZE = 5
+
+private class BurstRipple {
+    var active: Boolean = false
+    var progress: Float = 0f
+    var strength: Float = 0f
+    var phaseSeed: Float = 0f
+}
+
+/**
+ * Multi-layer liquid-mercury and warm amber-gold spatial aurora voice orb.
+ * Features zero-allocation 60/120fps physics, feathered optical bloom, dual-harmonic
+ * breathing pulse, a 48-band radial frequency-reactive halo, and burst ripples
+ * driven by live microphone RMS (LISTENING) and TTS word boundaries (SPEAKING).
+ */
 @Composable
 fun AuroraMercuryRing(
     mode: OrbMode,
     audioLevel: Float,
+    speechBeat: Int = 0,
     modifier: Modifier = Modifier
 ) {
-    // Smooth continuous clock driven by Choreographer frames (60/120fps fluid motion).
+    val latestMode by rememberUpdatedState(mode)
+    val latestAudioLevel by rememberUpdatedState(audioLevel)
+
+    // Pre-allocated mutable simulation state (updated per Choreographer frame with zero allocations).
+    val spectrumBands = remember { FloatArray(SPECTRUM_BANDS) }
+    val burstPool = remember { Array(BURST_POOL_SIZE) { BurstRipple() } }
+    val envState = remember {
+        object {
+            var smoothedAudio = 0f
+            var bassEnergy = 0f
+            var midEnergy = 0f
+            var highEnergy = 0f
+            var prevAudio = 0f
+            var nextBurstSlot = 0
+            var burstCooldown = 0f
+        }
+    }
+
     var timeSeconds by remember { mutableFloatStateOf(0f) }
+    var lastSeenBeat by remember { mutableStateOf(speechBeat) }
+
+    // Fire a crisp luminous burst ripple on each spoken word boundary.
+    LaunchedEffect(speechBeat) {
+        if (speechBeat != lastSeenBeat) {
+            lastSeenBeat = speechBeat
+            if (latestMode == OrbMode.SPEAKING) {
+                val slot = burstPool[envState.nextBurstSlot]
+                slot.active = true
+                slot.progress = 0f
+                slot.strength = (0.65f + latestAudioLevel * 0.45f).coerceIn(0.6f, 1.15f)
+                slot.phaseSeed = timeSeconds * 3.1f + speechBeat * 1.37f
+                envState.nextBurstSlot = (envState.nextBurstSlot + 1) % BURST_POOL_SIZE
+                envState.smoothedAudio = max(envState.smoothedAudio, (0.55f + latestAudioLevel * 0.45f))
+            }
+        }
+    }
+
+    // Continuous Choreographer-synced physics loop (60/120fps).
     LaunchedEffect(Unit) {
         var lastFrameNanos = 0L
         while (true) {
             withFrameNanos { frameNanos ->
-                if (lastFrameNanos != 0L) {
-                    val delta = (frameNanos - lastFrameNanos) / 1_000_000_000f
-                    timeSeconds += delta.coerceAtMost(0.05f)
+                val dt = if (lastFrameNanos == 0L) {
+                    0.016f
+                } else {
+                    ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
                 }
                 lastFrameNanos = frameNanos
+                val t = timeSeconds + dt
+                timeSeconds = t
+
+                val currentMode = latestMode
+                val rawAudio = latestAudioLevel.coerceIn(0f, 1f)
+
+                // Synthesize organic vocal cadence during SPEAKING to blend with TTS word pulses.
+                val drivenLevel = when (currentMode) {
+                    OrbMode.LISTENING -> rawAudio
+                    OrbMode.SPEAKING -> {
+                        val cadence = (
+                            0.36f +
+                                abs(sin(t * 7.4f)) * 0.30f +
+                                abs(sin(t * 11.8f + 1.2f)) * 0.18f +
+                                sin(t * 2.9f) * 0.10f
+                            ).coerceIn(0.20f, 0.95f)
+                        max(rawAudio * 0.95f, cadence)
+                    }
+                    OrbMode.THINKING -> 0.16f + (sin(t * 2.8f) * 0.5f + 0.5f) * 0.14f
+                    OrbMode.ERROR -> 0.10f + (sin(t * 3.6f) * 0.5f + 0.5f) * 0.08f
+                    OrbMode.IDLE -> 0.02f
+                }
+
+                // Asymmetric envelope follower: snappy attack on voice peaks, silky exponential decay.
+                val attackRate = 18f
+                val releaseRate = if (currentMode == OrbMode.SPEAKING) 5.5f else 6.8f
+                val rate = if (drivenLevel > envState.smoothedAudio) attackRate else releaseRate
+                val blend = 1f - exp(-rate * dt)
+                envState.smoothedAudio += (drivenLevel - envState.smoothedAudio) * blend
+
+                // Detect sharp voice transients during LISTENING to spawn transient shockwave ripples.
+                envState.burstCooldown = max(0f, envState.burstCooldown - dt)
+                val rise = envState.smoothedAudio - envState.prevAudio
+                if (currentMode == OrbMode.LISTENING && rise > 0.045f && envState.smoothedAudio > 0.24f && envState.burstCooldown <= 0f) {
+                    val slot = burstPool[envState.nextBurstSlot]
+                    slot.active = true
+                    slot.progress = 0f
+                    slot.strength = (0.55f + envState.smoothedAudio * 0.65f).coerceIn(0.55f, 1.2f)
+                    slot.phaseSeed = t * 4.3f
+                    envState.nextBurstSlot = (envState.nextBurstSlot + 1) % BURST_POOL_SIZE
+                    envState.burstCooldown = 0.22f
+                }
+                envState.prevAudio = envState.smoothedAudio
+
+                // Advance active burst ripples smoothly.
+                val burstSpeed = if (currentMode == OrbMode.SPEAKING) 0.76f else 0.62f
+                for (i in 0 until BURST_POOL_SIZE) {
+                    val slot = burstPool[i]
+                    if (slot.active) {
+                        slot.progress += dt * burstSpeed
+                        if (slot.progress >= 1f) {
+                            slot.active = false
+                            slot.progress = 0f
+                        }
+                    }
+                }
+
+                // Update 48 virtual audio frequency bands around the circumference (symmetric low→high→low).
+                var bassSum = 0f
+                var midSum = 0f
+                var highSum = 0f
+                val isReactive = currentMode == OrbMode.LISTENING || currentMode == OrbMode.SPEAKING
+                val energyBase = envState.smoothedAudio
+                val half = SPECTRUM_BANDS / 2
+
+                for (i in 0 until SPECTRUM_BANDS) {
+                    val mirrored = if (i < half) i else (SPECTRUM_BANDS - 1 - i)
+                    val normFreq = mirrored.toFloat() / half.toFloat() // 0 = bass, 1 = air
+                    val targetBand = if (isReactive) {
+                        val harmonicA = sin(t * (3.8f + normFreq * 7.2f) + i * 0.58f) * 0.5f + 0.5f
+                        val harmonicB = sin(t * (6.2f + normFreq * 9.5f) - i * 0.37f) * 0.5f + 0.5f
+                        val weight = 1.0f - normFreq * 0.28f
+                        (energyBase * weight * (0.28f + harmonicA * 0.44f + harmonicB * 0.28f))
+                            .coerceIn(0f, 1.1f)
+                    } else if (currentMode == OrbMode.THINKING) {
+                        val sweep = sin((i.toFloat() / SPECTRUM_BANDS) * (2f * PI.toFloat()) - t * 3.4f) * 0.5f + 0.5f
+                        sweep * 0.16f
+                    } else {
+                        0f
+                    }
+                    val bandLerp = 1f - exp(-(if (targetBand > spectrumBands[i]) 20f else 8f) * dt)
+                    spectrumBands[i] += (targetBand - spectrumBands[i]) * bandLerp
+
+                    when {
+                        normFreq < 0.33f -> bassSum += spectrumBands[i]
+                        normFreq < 0.66f -> midSum += spectrumBands[i]
+                        else -> highSum += spectrumBands[i]
+                    }
+                }
+                val third = SPECTRUM_BANDS / 3f
+                envState.bassEnergy = bassSum / third
+                envState.midEnergy = midSum / third
+                envState.highEnergy = highSum / third
             }
         }
     }
 
     val targetEnergy = when (mode) {
-        OrbMode.IDLE -> 0.25f
-        OrbMode.LISTENING -> 0.78f + (audioLevel * 0.42f)
-        OrbMode.THINKING -> 0.62f
-        OrbMode.SPEAKING -> 0.90f
-        OrbMode.ERROR -> 0.35f
+        OrbMode.IDLE -> 0.22f
+        OrbMode.LISTENING -> 0.72f
+        OrbMode.THINKING -> 0.56f
+        OrbMode.SPEAKING -> 0.80f
+        OrbMode.ERROR -> 0.32f
     }
     val targetAmberBlend = when (mode) {
-        OrbMode.IDLE -> 0.28f
-        OrbMode.LISTENING -> 0.96f
-        OrbMode.THINKING -> 0.72f
-        OrbMode.SPEAKING -> 0.68f
-        OrbMode.ERROR -> 0.50f
+        OrbMode.IDLE -> 0.26f
+        OrbMode.LISTENING -> 0.94f
+        OrbMode.THINKING -> 0.70f
+        OrbMode.SPEAKING -> 0.78f
+        OrbMode.ERROR -> 0.48f
     }
     val targetRipple = when (mode) {
-        OrbMode.IDLE -> 0.08f
-        OrbMode.LISTENING -> 0.45f + (audioLevel * 0.35f)
-        OrbMode.THINKING -> 0.30f
+        OrbMode.IDLE -> 0.04f
+        OrbMode.LISTENING -> 0.85f
+        OrbMode.THINKING -> 0.28f
         OrbMode.SPEAKING -> 1.0f
         OrbMode.ERROR -> 0.10f
     }
+    val targetSpectrumAlpha = when (mode) {
+        OrbMode.LISTENING -> 0.92f
+        OrbMode.SPEAKING -> 1.0f
+        OrbMode.THINKING -> 0.32f
+        OrbMode.IDLE, OrbMode.ERROR -> 0f
+    }
     val targetScale = when (mode) {
         OrbMode.IDLE -> 1.0f
-        OrbMode.LISTENING -> 1.055f + (audioLevel * 0.055f)
+        OrbMode.LISTENING -> 1.045f
         OrbMode.THINKING -> 0.985f
-        OrbMode.SPEAKING -> 1.045f
+        OrbMode.SPEAKING -> 1.04f
         OrbMode.ERROR -> 0.97f
     }
 
     val energy by animateFloatAsState(
         targetValue = targetEnergy,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessLow),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessLow),
         label = "orb_energy"
     )
     val amberBlend by animateFloatAsState(
         targetValue = targetAmberBlend,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 120f),
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 110f),
         label = "orb_amber_blend"
     )
     val rippleStrength by animateFloatAsState(
         targetValue = targetRipple,
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 100f),
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 95f),
         label = "orb_ripple"
+    )
+    val spectrumVisibility by animateFloatAsState(
+        targetValue = targetSpectrumAlpha,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 100f),
+        label = "orb_spectrum_alpha"
     )
     val scaleFactor by animateFloatAsState(
         targetValue = targetScale,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = 180f),
+        animationSpec = spring(dampingRatio = 0.70f, stiffness = 160f),
         label = "orb_scale"
     )
 
+    // Pre-allocated paths for zero GC pressure during animation.
     val outerPath = remember { Path() }
     val innerPath = remember { Path() }
     val filamentPath = remember { Path() }
+    val ripplePath = remember { Path() }
 
     Box(modifier = modifier) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val minDim = size.minDimension
-            val floatY = sin(timeSeconds * 0.85f) * (minDim * 0.014f)
-            val breathScale = 1f + sin(timeSeconds * 1.15f) * 0.018f
+            val liveAudio = envState.smoothedAudio
+            val bass = envState.bassEnergy
+            val mid = envState.midEnergy
+            val high = envState.highEnergy
+            val dynamicEnergy = (energy + liveAudio * 0.55f).coerceIn(0.18f, 1.45f)
+
+            // Dual-harmonic weightless floating and ultra-smooth bass-coupled breathing pulse.
+            val floatY = (sin(timeSeconds * 0.82f) * 0.65f + sin(timeSeconds * 0.41f + 0.9f) * 0.35f) *
+                (minDim * 0.013f)
+            val breathScale = 1f +
+                sin(timeSeconds * 1.05f) * 0.016f +
+                sin(timeSeconds * 0.48f + 1.1f) * 0.008f +
+                bass * 0.058f
             val center = Offset(size.width * 0.5f, size.height * 0.5f + floatY)
-            val baseRadius = minDim * 0.30f * scaleFactor * breathScale
+            val baseRadius = minDim * 0.285f * scaleFactor * breathScale
 
             val primaryWarm = if (mode == OrbMode.ERROR) SoftError else AmberRadiance
             val coreWarm = if (mode == OrbMode.ERROR) SoftError else AmberCore
 
-            // 1. Deep atmospheric obsidian-to-amber/mercury radial aura
-            val ambientRadius = baseRadius * (2.05f + energy * 0.25f)
+            // 1. Wide feathered atmospheric obsidian-to-amber/mercury halo
+            val ambientRadius = baseRadius * (2.15f + dynamicEnergy * 0.28f)
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        lerp(MercurySilver, primaryWarm, amberBlend).copy(
-                            alpha = 0.12f + energy * 0.16f
+                    colorStops = arrayOf(
+                        0.00f to lerp(MercurySilver, primaryWarm, amberBlend).copy(
+                            alpha = 0.09f + dynamicEnergy * 0.14f
                         ),
-                        lerp(MercuryShadow, AmberEmber, amberBlend).copy(
-                            alpha = 0.08f + energy * 0.10f
+                        0.42f to lerp(MercuryShadow, AmberEmber, amberBlend).copy(
+                            alpha = 0.08f + dynamicEnergy * 0.11f
                         ),
-                        ObsidianVoid.copy(alpha = 0f)
+                        0.72f to AmberEmber.copy(alpha = (0.03f + bass * 0.05f) * amberBlend),
+                        1.00f to ObsidianVoid.copy(alpha = 0f)
                     ),
                     center = center,
                     radius = ambientRadius
@@ -153,30 +333,123 @@ fun AuroraMercuryRing(
                 center = center
             )
 
-            // 2. Smooth outward aurora ripples when speaking / actively listening
-            if (rippleStrength > 0.12f) {
-                for (i in 0 until 3) {
-                    val speed = if (mode == OrbMode.SPEAKING) 0.52f else 0.30f
-                    val progress = ((timeSeconds * speed) + (i / 3f)) % 1f
-                    val easedProgress = 1f - (1f - progress) * (1f - progress)
-                    val rippleRadius = baseRadius * (1.03f + easedProgress * 0.72f)
-                    val alpha = (1f - easedProgress) * (0.26f * rippleStrength)
-                    if (alpha > 0.005f) {
-                        val rippleColor = lerp(MercurySilver, primaryWarm, amberBlend * (1f - progress * 0.4f))
-                        drawCircle(
-                            color = rippleColor.copy(alpha = alpha),
-                            radius = rippleRadius,
+            // 2. Continuous organic frequency-deformed aurora ripples (listening / speaking)
+            if (rippleStrength > 0.08f) {
+                val continuousCount = 3
+                val baseSpeed = when (mode) {
+                    OrbMode.SPEAKING -> 0.44f + bass * 0.24f
+                    OrbMode.LISTENING -> 0.32f + bass * 0.20f
+                    else -> 0.24f
+                }
+                for (i in 0 until continuousCount) {
+                    val progress = ((timeSeconds * baseSpeed) + (i / continuousCount.toFloat())) % 1f
+                    val eased = 1f - (1f - progress) * (1f - progress)
+                    val fadeCurve = sin(progress * PI.toFloat()).coerceIn(0f, 1f)
+                    val rippleRadius = baseRadius * (1.06f + eased * (0.72f + liveAudio * 0.20f))
+                    val alpha = fadeCurve * rippleStrength * (0.14f + liveAudio * 0.18f)
+                    if (alpha > 0.008f) {
+                        val waveAmp = baseRadius * (0.012f + (mid * 0.038f + high * 0.022f)) * (1f - progress * 0.45f)
+                        buildReactiveRipplePath(
+                            path = ripplePath,
                             center = center,
-                            style = Stroke(width = (1.5f + (1f - progress) * 2.5f).dp.toPx())
+                            radius = rippleRadius,
+                            waveAmp = waveAmp,
+                            t = timeSeconds * (1.5f + i * 0.45f),
+                            phaseOffset = i * 2.15f,
+                            spectrum = spectrumBands,
+                            spectrumInfluence = 0.65f + liveAudio * 0.6f,
+                            segments = RIPPLE_SEGMENTS
+                        )
+                        val rippleColor = lerp(MercurySilver, primaryWarm, amberBlend * (1f - progress * 0.32f))
+                        drawPath(
+                            path = ripplePath,
+                            color = rippleColor.copy(alpha = alpha),
+                            style = Stroke(
+                                width = (0.9f + (1f - progress) * (1.6f + bass * 2.0f)).dp.toPx(),
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round
+                            )
                         )
                     }
                 }
             }
 
-            // 3. Build organic multi-harmonic liquid paths
-            val phaseSpeed = 0.7f + energy * 1.15f
-            val wobbleScale = baseRadius * (0.022f + energy * 0.055f)
-            val segments = 96
+            // 3. Transient shockwave burst ripples triggered by spoken words / voice peaks
+            for (i in 0 until BURST_POOL_SIZE) {
+                val burst = burstPool[i]
+                if (!burst.active) continue
+                val p = burst.progress
+                val eased = 1f - (1f - p) * (1f - p) * (1f - p)
+                val alpha = (1f - eased) * (1f - eased) * (0.38f * burst.strength)
+                if (alpha > 0.006f) {
+                    val burstRadius = baseRadius * (1.02f + eased * 0.88f)
+                    val waveAmp = baseRadius * (0.020f + 0.035f * (1f - p)) * burst.strength
+                    buildReactiveRipplePath(
+                        path = ripplePath,
+                        center = center,
+                        radius = burstRadius,
+                        waveAmp = waveAmp,
+                        t = timeSeconds * 2.6f + burst.phaseSeed,
+                        phaseOffset = burst.phaseSeed,
+                        spectrum = spectrumBands,
+                        spectrumInfluence = 0.85f,
+                        segments = RIPPLE_SEGMENTS
+                    )
+                    val burstColor = lerp(AmberChampagne, primaryWarm, p * 0.65f)
+                    // Soft halo under the burst crest
+                    drawPath(
+                        path = ripplePath,
+                        color = burstColor.copy(alpha = alpha * 0.35f),
+                        style = Stroke(
+                            width = (6.5f - p * 4.0f).coerceAtLeast(1.5f).dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                    )
+                    drawPath(
+                        path = ripplePath,
+                        color = burstColor.copy(alpha = alpha),
+                        style = Stroke(
+                            width = (1.9f - p * 1.1f).coerceAtLeast(0.7f).dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                    )
+                }
+            }
+
+            // 4. Delicate 48-node radial frequency-spectrum halo (Nothing OS precision × VisionOS light)
+            if (spectrumVisibility > 0.02f) {
+                val haloBaseRadius = baseRadius * (1.17f + bass * 0.06f)
+                val twoPi = (2.0 * PI).toFloat()
+                val rotOffset = timeSeconds * 0.22f
+                val maxTickLen = baseRadius * 0.22f
+
+                for (i in 0 until SPECTRUM_BANDS) {
+                    val angle = (i.toFloat() / SPECTRUM_BANDS) * twoPi + rotOffset
+                    val band = spectrumBands[i]
+                    val tickLen = max(2.dp.toPx(), band * maxTickLen)
+                    val innerR = haloBaseRadius - tickLen * 0.28f
+                    val outerR = haloBaseRadius + tickLen * 0.72f
+                    val cosA = cos(angle)
+                    val sinA = sin(angle)
+                    val start = Offset(center.x + cosA * innerR, center.y + sinA * innerR)
+                    val end = Offset(center.x + cosA * outerR, center.y + sinA * outerR)
+                    val alpha = spectrumVisibility * (0.14f + min(1f, band) * 0.62f)
+                    val tickColor = lerp(MercuryPearl, AmberChampagne, (0.35f + band * 0.65f).coerceIn(0f, 1f))
+                    drawLine(
+                        color = tickColor.copy(alpha = alpha),
+                        start = start,
+                        end = end,
+                        strokeWidth = (1.6f + band * 1.4f).dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+
+            // 5. Build ultra-smooth 128-segment multi-harmonic liquid-mercury paths
+            val phaseSpeed = 0.62f + dynamicEnergy * 1.05f
+            val wobbleScale = baseRadius * (0.018f + energy * 0.026f + mid * 0.056f + high * 0.024f)
 
             buildOrganicPath(
                 path = outerPath,
@@ -185,83 +458,108 @@ fun AuroraMercuryRing(
                 wobbleAmp = wobbleScale,
                 t = timeSeconds * phaseSpeed,
                 phaseOffset = 0f,
-                segments = segments
+                spectrum = spectrumBands,
+                spectrumWeight = if (mode == OrbMode.LISTENING || mode == OrbMode.SPEAKING) 0.52f else 0.0f,
+                segments = ORGANIC_SEGMENTS
             )
             buildOrganicPath(
                 path = innerPath,
                 center = center,
-                baseRadius = baseRadius * 0.945f,
-                wobbleAmp = wobbleScale * 0.85f,
-                t = timeSeconds * phaseSpeed * 0.88f,
-                phaseOffset = 1.9f,
-                segments = segments
+                baseRadius = baseRadius * (0.945f - bass * 0.018f),
+                wobbleAmp = wobbleScale * 0.88f,
+                t = timeSeconds * phaseSpeed * 0.86f,
+                phaseOffset = 2.05f,
+                spectrum = spectrumBands,
+                spectrumWeight = if (mode == OrbMode.LISTENING || mode == OrbMode.SPEAKING) 0.42f else 0.0f,
+                segments = ORGANIC_SEGMENTS
             )
             buildOrganicPath(
                 path = filamentPath,
                 center = center,
-                baseRadius = baseRadius * 1.035f,
-                wobbleAmp = wobbleScale * 1.18f,
-                t = timeSeconds * phaseSpeed * 1.12f,
-                phaseOffset = 3.7f,
-                segments = segments
+                baseRadius = baseRadius * (1.045f + high * 0.04f),
+                wobbleAmp = wobbleScale * 1.25f,
+                t = timeSeconds * phaseSpeed * 1.15f,
+                phaseOffset = 3.85f,
+                spectrum = spectrumBands,
+                spectrumWeight = if (mode == OrbMode.LISTENING || mode == OrbMode.SPEAKING) 0.62f else 0.0f,
+                segments = ORGANIC_SEGMENTS
             )
 
-            val rotationDeg = (timeSeconds * (12f + energy * 24f)) % 360f
-            val counterRotationDeg = (-timeSeconds * (9f + energy * 16f)) % 360f
+            val rotationDeg = (timeSeconds * (10f + dynamicEnergy * 22f)) % 360f
+            val counterRotationDeg = (-timeSeconds * (8f + dynamicEnergy * 17f)) % 360f
 
-            // 4. Layered soft outer halo strokes (API 24+ safe bloom)
+            // 6. Feathered multi-pass optical bloom (zero harsh banding on API 24+)
             rotate(degrees = rotationDeg, pivot = center) {
-                val glowBrush = Brush.sweepGradient(
-                    colors = listOf(
-                        lerp(MercurySilver, primaryWarm, amberBlend).copy(alpha = 0.22f + energy * 0.16f),
-                        lerp(MercuryPearl, AmberChampagne, amberBlend).copy(alpha = 0.18f + energy * 0.14f),
-                        lerp(MercuryShadow, AmberEmber, amberBlend).copy(alpha = 0.06f),
-                        coreWarm.copy(alpha = 0.20f + amberBlend * 0.20f),
-                        MercurySilver.copy(alpha = 0.14f),
-                        lerp(MercurySilver, primaryWarm, amberBlend).copy(alpha = 0.22f + energy * 0.16f)
+                val bloomBrush = Brush.sweepGradient(
+                    colorStops = arrayOf(
+                        0.00f to lerp(MercurySilver, primaryWarm, amberBlend),
+                        0.22f to lerp(MercuryPearl, AmberChampagne, amberBlend),
+                        0.42f to lerp(MercuryShadow, AmberEmber, amberBlend),
+                        0.62f to coreWarm,
+                        0.82f to MercurySilver,
+                        1.00f to lerp(MercurySilver, primaryWarm, amberBlend)
                     ),
                     center = center
                 )
+                val bloomIntensity = 0.24f + dynamicEnergy * 0.16f + bass * 0.10f
+                // 5 feathered layers from ultra-wide whisper to tight radiant core
                 drawPath(
                     path = outerPath,
-                    brush = glowBrush,
+                    brush = bloomBrush,
+                    alpha = bloomIntensity * 0.12f,
+                    style = Stroke(width = 48.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                drawPath(
+                    path = outerPath,
+                    brush = bloomBrush,
+                    alpha = bloomIntensity * 0.18f,
                     style = Stroke(width = 34.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
                 drawPath(
                     path = outerPath,
-                    brush = glowBrush,
-                    style = Stroke(width = 18.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    brush = bloomBrush,
+                    alpha = bloomIntensity * 0.28f,
+                    style = Stroke(width = 22.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                drawPath(
+                    path = outerPath,
+                    brush = bloomBrush,
+                    alpha = bloomIntensity * 0.42f,
+                    style = Stroke(width = 13.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
             }
 
-            // 5. Inner obsidian void with subtle warm reflected rim light
+            // 7. Deep obsidian inner void with breathing warm caustic rim reflection
             val coreVoidRadius = baseRadius * 0.90f
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        ObsidianVoid,
-                        ObsidianVoid,
-                        lerp(MercuryDeep, AmberEmber, amberBlend * 0.65f).copy(
-                            alpha = 0.18f + energy * 0.16f
+                    colorStops = arrayOf(
+                        0.00f to ObsidianVoid,
+                        0.74f to ObsidianVoid,
+                        0.92f to lerp(MercuryDeep, AmberEmber, amberBlend * 0.72f).copy(
+                            alpha = 0.14f + dynamicEnergy * 0.14f + bass * 0.10f
+                        ),
+                        1.00f to lerp(MercurySilver, primaryWarm, amberBlend).copy(
+                            alpha = 0.10f + bass * 0.12f
                         )
                     ),
                     center = center,
-                    radius = coreVoidRadius * 1.06f
+                    radius = coreVoidRadius * 1.07f
                 ),
-                radius = coreVoidRadius * 1.04f,
+                radius = coreVoidRadius * 1.06f,
                 center = center
             )
 
-            // 6. Inner warm amber aurora ribbon (counter-rotating)
+            // 8. Inner counter-rotating warm amber aurora ribbon
             rotate(degrees = counterRotationDeg, pivot = center) {
                 val innerRibbonBrush = Brush.sweepGradient(
-                    colors = listOf(
-                        coreWarm.copy(alpha = 0.72f + amberBlend * 0.24f),
-                        AmberChampagne.copy(alpha = 0.65f + amberBlend * 0.25f),
-                        Color.Transparent,
-                        primaryWarm.copy(alpha = 0.55f + amberBlend * 0.35f),
-                        MercuryPearl.copy(alpha = 0.30f + (1f - amberBlend) * 0.35f),
-                        coreWarm.copy(alpha = 0.72f + amberBlend * 0.24f)
+                    colorStops = arrayOf(
+                        0.00f to coreWarm.copy(alpha = 0.76f + amberBlend * 0.20f),
+                        0.20f to AmberChampagne.copy(alpha = 0.68f + amberBlend * 0.24f),
+                        0.40f to Color.Transparent,
+                        0.62f to primaryWarm.copy(alpha = 0.58f + amberBlend * 0.34f),
+                        0.82f to MercuryPearl.copy(alpha = 0.32f + (1f - amberBlend) * 0.32f),
+                        1.00f to coreWarm.copy(alpha = 0.76f + amberBlend * 0.20f)
                     ),
                     center = center
                 )
@@ -269,96 +567,102 @@ fun AuroraMercuryRing(
                     path = innerPath,
                     brush = innerRibbonBrush,
                     style = Stroke(
-                        width = (5.5f + energy * 3.5f).dp.toPx(),
+                        width = (4.8f + dynamicEnergy * 2.8f + bass * 1.8f).dp.toPx(),
                         cap = StrokeCap.Round,
                         join = StrokeJoin.Round
                     )
                 )
             }
 
-            // 7. Primary sculpted liquid-mercury torus ring
+            // 9. Primary sculpted liquid-mercury torus ring with specular caustic edge
             rotate(degrees = rotationDeg, pivot = center) {
                 val mercuryBrush = Brush.sweepGradient(
-                    0.00f to MercuryPearl.copy(alpha = 0.95f),
-                    0.14f to MercurySilver.copy(alpha = 0.88f),
-                    0.28f to lerp(MercuryShadow, AmberEmber, amberBlend * 0.6f).copy(alpha = 0.52f),
-                    0.44f to lerp(MercuryMist, primaryWarm, amberBlend).copy(alpha = 0.94f),
-                    0.56f to AmberChampagne.copy(alpha = 0.88f + amberBlend * 0.10f),
-                    0.69f to lerp(MercuryDeep, coreWarm, amberBlend * 0.45f).copy(alpha = 0.48f),
-                    0.85f to MercurySilver.copy(alpha = 0.90f),
-                    1.00f to MercuryPearl.copy(alpha = 0.95f),
+                    0.00f to MercuryPearl.copy(alpha = 0.96f),
+                    0.15f to MercurySilver.copy(alpha = 0.90f),
+                    0.30f to lerp(MercuryShadow, AmberEmber, amberBlend * 0.62f).copy(alpha = 0.48f),
+                    0.46f to lerp(MercuryMist, primaryWarm, amberBlend).copy(alpha = 0.96f),
+                    0.58f to AmberChampagne.copy(alpha = 0.90f + amberBlend * 0.08f),
+                    0.71f to lerp(MercuryDeep, coreWarm, amberBlend * 0.48f).copy(alpha = 0.46f),
+                    0.86f to MercurySilver.copy(alpha = 0.92f),
+                    1.00f to MercuryPearl.copy(alpha = 0.96f),
                     center = center
                 )
                 drawPath(
                     path = outerPath,
                     brush = mercuryBrush,
                     style = Stroke(
-                        width = (7.2f + energy * 2.8f).dp.toPx(),
+                        width = (6.0f + dynamicEnergy * 2.2f + bass * 1.6f).dp.toPx(),
                         cap = StrokeCap.Round,
                         join = StrokeJoin.Round
                     )
                 )
 
-                // Crisp specular metallic edge highlight
                 val highlightBrush = Brush.sweepGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.85f),
-                        Color.Transparent,
-                        AmberChampagne.copy(alpha = 0.62f + amberBlend * 0.30f),
-                        Color.Transparent,
-                        MercuryPearl.copy(alpha = 0.55f),
-                        Color.White.copy(alpha = 0.85f)
+                    colorStops = arrayOf(
+                        0.00f to Color.White.copy(alpha = 0.90f),
+                        0.18f to Color.Transparent,
+                        0.45f to AmberChampagne.copy(alpha = 0.68f + amberBlend * 0.26f),
+                        0.68f to Color.Transparent,
+                        0.88f to MercuryPearl.copy(alpha = 0.58f),
+                        1.00f to Color.White.copy(alpha = 0.90f)
                     ),
                     center = center
                 )
                 drawPath(
                     path = outerPath,
                     brush = highlightBrush,
-                    style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
             }
 
-            // 8. Delicate floating spatial filament weaving around the outer edge
-            rotate(degrees = counterRotationDeg * 1.4f, pivot = center) {
+            // 10. Delicate high-frequency outer spatial filament
+            rotate(degrees = counterRotationDeg * 1.38f, pivot = center) {
                 val filamentBrush = Brush.sweepGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        lerp(MercuryPearl, AmberChampagne, amberBlend).copy(alpha = 0.52f + energy * 0.25f),
-                        Color.Transparent,
-                        primaryWarm.copy(alpha = 0.38f + amberBlend * 0.40f),
-                        Color.Transparent
+                    colorStops = arrayOf(
+                        0.00f to Color.Transparent,
+                        0.24f to lerp(MercuryPearl, AmberChampagne, amberBlend).copy(
+                            alpha = 0.46f + dynamicEnergy * 0.22f
+                        ),
+                        0.48f to Color.Transparent,
+                        0.74f to primaryWarm.copy(alpha = 0.36f + amberBlend * 0.38f),
+                        1.00f to Color.Transparent
                     ),
                     center = center
                 )
                 drawPath(
                     path = filamentPath,
                     brush = filamentBrush,
-                    style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    style = Stroke(width = (1.0f + high * 0.8f).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
             }
 
-            // 9. Focused orbiting shimmer arc when AI is thinking
+            // 11. Graceful orbiting comet shimmer arc when AI is thinking
             if (mode == OrbMode.THINKING) {
-                val orbitAngle = (timeSeconds * 140f) % 360f
+                val orbitAngle = (timeSeconds * 165f) % 360f
                 val orbitRadius = baseRadius * 1.18f
-                val rad = orbitAngle * (PI / 180.0)
-                val dotPos = Offset(
-                    center.x + (cos(rad) * orbitRadius).toFloat(),
-                    center.y + (sin(rad) * orbitRadius).toFloat()
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            AmberChampagne.copy(alpha = 0.95f),
-                            AmberRadiance.copy(alpha = 0.45f),
-                            Color.Transparent
+                for (tail in 0 until 6) {
+                    val deg = orbitAngle - tail * 7.5f
+                    val rad = deg * (PI / 180.0)
+                    val pos = Offset(
+                        center.x + (cos(rad) * orbitRadius).toFloat(),
+                        center.y + (sin(rad) * orbitRadius).toFloat()
+                    )
+                    val falloff = 1f - (tail / 6f)
+                    val r = (10f * falloff + 2.5f).dp.toPx()
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                AmberChampagne.copy(alpha = 0.90f * falloff * falloff),
+                                AmberRadiance.copy(alpha = 0.40f * falloff),
+                                Color.Transparent
+                            ),
+                            center = pos,
+                            radius = r
                         ),
-                        center = dotPos,
-                        radius = 12.dp.toPx()
-                    ),
-                    radius = 12.dp.toPx(),
-                    center = dotPos
-                )
+                        radius = r,
+                        center = pos
+                    )
+                }
             }
         }
     }
@@ -371,21 +675,83 @@ private fun buildOrganicPath(
     wobbleAmp: Float,
     t: Float,
     phaseOffset: Float,
+    spectrum: FloatArray,
+    spectrumWeight: Float,
     segments: Int
 ) {
     path.reset()
     val twoPi = (2.0 * PI).toFloat()
+    val bandCount = spectrum.size
     var firstX = 0f
     var firstY = 0f
     var prevX = 0f
     var prevY = 0f
 
     for (i in 0 until segments) {
-        val theta = (i.toFloat() / segments.toFloat()) * twoPi
-        val wave = sin(theta * 2f + t * 1.05f + phaseOffset) * 0.50f +
-            sin(theta * 3f - t * 1.45f + phaseOffset * 1.3f) * 0.34f +
-            sin(theta * 5f + t * 1.90f - phaseOffset * 0.7f) * 0.16f
-        val r = baseRadius + wave * wobbleAmp
+        val frac = i.toFloat() / segments.toFloat()
+        val theta = frac * twoPi
+        val wave = sin(theta * 2f + t * 1.05f + phaseOffset) * 0.48f +
+            sin(theta * 3f - t * 1.42f + phaseOffset * 1.3f) * 0.34f +
+            sin(theta * 5f + t * 1.92f - phaseOffset * 0.7f) * 0.18f
+
+        val bandIdx = (frac * bandCount).toInt().coerceIn(0, bandCount - 1)
+        val bandNext = (bandIdx + 1) % bandCount
+        val bandFrac = (frac * bandCount) - bandIdx
+        val bandValue = spectrum[bandIdx] * (1f - bandFrac) + spectrum[bandNext] * bandFrac
+
+        val r = baseRadius + wave * wobbleAmp + bandValue * (wobbleAmp * spectrumWeight)
+        val x = center.x + cos(theta) * r
+        val y = center.y + sin(theta) * r
+
+        if (i == 0) {
+            firstX = x
+            firstY = y
+            path.moveTo(x, y)
+        } else {
+            val midX = (prevX + x) * 0.5f
+            val midY = (prevY + y) * 0.5f
+            path.quadraticTo(prevX, prevY, midX, midY)
+        }
+        prevX = x
+        prevY = y
+    }
+    val endMidX = (prevX + firstX) * 0.5f
+    val endMidY = (prevY + firstY) * 0.5f
+    path.quadraticTo(prevX, prevY, endMidX, endMidY)
+    path.close()
+}
+
+private fun buildReactiveRipplePath(
+    path: Path,
+    center: Offset,
+    radius: Float,
+    waveAmp: Float,
+    t: Float,
+    phaseOffset: Float,
+    spectrum: FloatArray,
+    spectrumInfluence: Float,
+    segments: Int
+) {
+    path.reset()
+    val twoPi = (2.0 * PI).toFloat()
+    val bandCount = spectrum.size
+    var firstX = 0f
+    var firstY = 0f
+    var prevX = 0f
+    var prevY = 0f
+
+    for (i in 0 until segments) {
+        val frac = i.toFloat() / segments.toFloat()
+        val theta = frac * twoPi
+        val harmonic = sin(theta * 3f + t * 1.3f + phaseOffset) * 0.55f +
+            sin(theta * 6f - t * 2.1f + phaseOffset * 0.6f) * 0.45f
+
+        val bandIdx = (frac * bandCount).toInt().coerceIn(0, bandCount - 1)
+        val bandNext = (bandIdx + 1) % bandCount
+        val bandFrac = (frac * bandCount) - bandIdx
+        val bandValue = spectrum[bandIdx] * (1f - bandFrac) + spectrum[bandNext] * bandFrac
+
+        val r = radius + (harmonic * 0.6f + bandValue * spectrumInfluence) * waveAmp
         val x = center.x + cos(theta) * r
         val y = center.y + sin(theta) * r
 

@@ -14,6 +14,7 @@ import android.util.Log
 import com.example.data.SpeechLanguage
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.pow
 
 private const val TAG = "VoiceEngines"
 
@@ -67,9 +68,10 @@ class SpeechRecognitionManager(
             override fun onBeginningOfSpeech() = Unit
 
             override fun onRmsChanged(rmsdB: Float) {
-                // Typical Android RMS dB ranges from -2 to 10+. Normalize smoothly to 0f..1f.
-                val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-                onRmsNormalized(normalized)
+                // Typical Android RMS dB ranges from -2 to 10+. Apply gentle perceptual curve for whisper sensitivity.
+                val linear = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                val shaped = linear.pow(0.78f).coerceIn(0f, 1f)
+                onRmsNormalized(shaped)
             }
 
             override fun onBufferReceived(buffer: ByteArray?) = Unit
@@ -154,7 +156,8 @@ class SpeechRecognitionManager(
 
 class TextToSpeechManager(
     context: Context,
-    private val onSpeakingChanged: (Boolean) -> Unit
+    private val onSpeakingChanged: (Boolean) -> Unit,
+    private val onSpeechPulse: (Float) -> Unit = {}
 ) : TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = TextToSpeech(context.applicationContext, this)
     private var isReady = false
@@ -166,18 +169,29 @@ class TextToSpeechManager(
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     onSpeakingChanged(true)
+                    onSpeechPulse(0.72f)
+                }
+
+                override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                    val spanLen = (end - start).coerceAtLeast(1)
+                    // Longer emphasized words produce slightly stronger ripple energy (0.48..1.0).
+                    val strength = (0.48f + (spanLen.coerceAtMost(10) / 10f) * 0.52f).coerceIn(0.45f, 1f)
+                    onSpeechPulse(strength)
                 }
 
                 override fun onDone(utteranceId: String?) {
+                    onSpeechPulse(0f)
                     onSpeakingChanged(false)
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
+                    onSpeechPulse(0f)
                     onSpeakingChanged(false)
                 }
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
+                    onSpeechPulse(0f)
                     onSpeakingChanged(false)
                 }
             })
@@ -229,6 +243,7 @@ class TextToSpeechManager(
         } catch (e: Exception) {
             Log.w(TAG, "Error stopping TTS", e)
         }
+        onSpeechPulse(0f)
         onSpeakingChanged(false)
     }
 

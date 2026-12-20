@@ -8,9 +8,11 @@ import com.example.R
 import com.example.background.NotificationStore
 import com.example.background.NotificationSummary
 import com.example.background.VoiceWakeService
+import com.example.data.ApiKeyStorage
 import com.example.data.AssistantAiRepository
 import com.example.data.MemoryItem
 import com.example.data.MemoryManager
+import com.example.data.MissingApiKeyException
 import com.example.data.RoutedCommand
 import com.example.data.SpeechLanguage
 import com.example.data.VoicePreferences
@@ -42,6 +44,7 @@ private const val TAG = "AssistantViewModel"
 data class AssistantUiState(
     val orbMode: OrbMode = OrbMode.IDLE,
     val audioLevel: Float = 0f,
+    val speechBeat: Int = 0,
     val liveTranscript: String = "",
     val assistantText: String = "",
     val noticeText: String = "",
@@ -56,12 +59,19 @@ data class AssistantUiState(
     val notificationSummary: NotificationSummary = NotificationSummary(),
     val notificationAccessGranted: Boolean = false,
     val wakeServiceRunning: Boolean = false,
-    val savedMemories: List<MemoryItem> = emptyList()
+    val savedMemories: List<MemoryItem> = emptyList(),
+    val userApiKeyMasked: String = "",
+    val hasBuildConfigApiKey: Boolean = false,
+    val apiKeyFeedback: String = "",
+    val isMissingApiKeyError: Boolean = false
 )
 
 class AssistantViewModel(application: Application) : AndroidViewModel(application) {
     private val prefsRepo = VoicePreferencesRepository(application)
-    private val aiRepository = AssistantAiRepository()
+    private val apiKeyStorage = ApiKeyStorage(application)
+    private val aiRepository = AssistantAiRepository(
+        apiKeyProvider = { apiKeyStorage.resolveActiveApiKey() }
+    )
     private val memoryManager = MemoryManager(application)
     private val actionExecutor by lazy {
         ActionExecutor(
@@ -88,7 +98,22 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 if (nextMode == OrbMode.IDLE) {
                     VoiceWakeService.resume(application)
                 }
-                state.copy(orbMode = nextMode)
+                state.copy(
+                    orbMode = nextMode,
+                    audioLevel = if (speaking) state.audioLevel else 0f
+                )
+            }
+        },
+        onSpeechPulse = { strength ->
+            _uiState.update { state ->
+                if (strength > 0f) {
+                    state.copy(
+                        audioLevel = strength,
+                        speechBeat = state.speechBeat + 1
+                    )
+                } else {
+                    state.copy(audioLevel = 0f)
+                }
             }
         }
     )
@@ -149,11 +174,14 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     init {
         val app = getApplication<Application>()
         val initialSummary = NotificationStore.hydrate(app)
+        val savedKey = apiKeyStorage.loadSavedApiKey()
         _uiState.update {
             it.copy(
                 notificationSummary = initialSummary,
                 notificationAccessGranted = NotificationStore.isNotificationAccessGranted(app),
-                earphonesConnected = AudioRouteChecker.areEarphonesConnected(app)
+                earphonesConnected = AudioRouteChecker.areEarphonesConnected(app),
+                userApiKeyMasked = apiKeyStorage.maskKey(savedKey),
+                hasBuildConfigApiKey = apiKeyStorage.hasBuildConfigKey()
             )
         }
 
@@ -225,11 +253,59 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun openSettings() {
         refreshAudioRoute()
-        _uiState.update { it.copy(showSettings = true) }
+        val savedKey = apiKeyStorage.loadSavedApiKey()
+        _uiState.update {
+            it.copy(
+                showSettings = true,
+                userApiKeyMasked = apiKeyStorage.maskKey(savedKey),
+                hasBuildConfigApiKey = apiKeyStorage.hasBuildConfigKey(),
+                apiKeyFeedback = ""
+            )
+        }
     }
 
     fun closeSettings() {
-        _uiState.update { it.copy(showSettings = false) }
+        _uiState.update { it.copy(showSettings = false, apiKeyFeedback = "") }
+    }
+
+    fun saveApiKey(rawKey: String) {
+        val app = getApplication<Application>()
+        val trimmed = rawKey.trim()
+        if (trimmed.isEmpty()) {
+            clearApiKey()
+            return
+        }
+        val ok = apiKeyStorage.saveApiKey(trimmed)
+        if (ok) {
+            _uiState.update { state ->
+                state.copy(
+                    userApiKeyMasked = apiKeyStorage.maskKey(trimmed),
+                    apiKeyFeedback = app.getString(R.string.api_key_saved_feedback),
+                    isMissingApiKeyError = false,
+                    errorMessage = if (state.isMissingApiKeyError) "" else state.errorMessage,
+                    orbMode = if (state.isMissingApiKeyError && state.orbMode == OrbMode.ERROR) {
+                        OrbMode.IDLE
+                    } else {
+                        state.orbMode
+                    }
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(apiKeyFeedback = app.getString(R.string.api_key_save_failed))
+            }
+        }
+    }
+
+    fun clearApiKey() {
+        val app = getApplication<Application>()
+        apiKeyStorage.clearApiKey()
+        _uiState.update {
+            it.copy(
+                userApiKeyMasked = "",
+                apiKeyFeedback = app.getString(R.string.api_key_cleared_feedback)
+            )
+        }
     }
 
     fun toggleTranscriptSheet() {
@@ -450,7 +526,8 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 orbMode = OrbMode.THINKING,
                 assistantText = "",
                 errorMessage = "",
-                noticeText = ""
+                noticeText = "",
+                isMissingApiKeyError = false
             )
         }
 
@@ -545,13 +622,29 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                     }
                 }
+            } catch (e: MissingApiKeyException) {
+                val app = getApplication<Application>()
+                val msg = app.getString(R.string.error_missing_api_key)
+                _uiState.update {
+                    it.copy(
+                        orbMode = OrbMode.ERROR,
+                        errorMessage = msg,
+                        isMissingApiKeyError = true
+                    )
+                }
+                appendTranscriptEntry(
+                    role = TranscriptRole.LOG,
+                    text = msg,
+                    isError = true
+                )
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI router timed out", e)
                 val msg = "Response timed out. Please try again."
                 _uiState.update {
                     it.copy(
                         orbMode = OrbMode.ERROR,
-                        errorMessage = msg
+                        errorMessage = msg,
+                        isMissingApiKeyError = false
                     )
                 }
                 appendTranscriptEntry(
@@ -562,12 +655,13 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Firebase AI router failed", e)
+                Log.e(TAG, "Gemini REST router failed", e)
                 val msg = e.localizedMessage ?: "Assistant request failed."
                 _uiState.update {
                     it.copy(
                         orbMode = OrbMode.ERROR,
-                        errorMessage = msg
+                        errorMessage = msg,
+                        isMissingApiKeyError = false
                     )
                 }
                 appendTranscriptEntry(
