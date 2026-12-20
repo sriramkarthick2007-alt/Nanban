@@ -1,0 +1,123 @@
+package com.example
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
+import com.example.background.VoiceWakeService
+import com.example.data.configureAppCheck
+import com.example.ui.AssistantScreen
+import com.example.ui.AssistantViewModel
+import com.example.ui.theme.PersonalAiTheme
+
+class MainActivity : ComponentActivity() {
+
+    private val assistantViewModel: AssistantViewModel by viewModels()
+
+    private val wakePermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            hasPermission(Manifest.permission.RECORD_AUDIO)
+        if (micGranted) {
+            VoiceWakeService.start(this)
+        } else {
+            assistantViewModel.onPermissionDenied()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // STEP 1: Configure Firebase App Check with launch intent before any UI or ViewModels.
+        configureAppCheck(this, intent)
+
+        // STEP 2: Allow the wake word service to briefly illuminate the screen on wake.
+        configureWakeScreenFlags()
+
+        // STEP 3: Full-bleed dark edge-to-edge obsidian canvas.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
+
+        // STEP 4: Render Compose UI.
+        setContent {
+            PersonalAiTheme {
+                AssistantScreen(
+                    viewModel = assistantViewModel,
+                    onRequestStartWakeService = ::requestPermissionsAndStartWakeService,
+                    onStopWakeService = { VoiceWakeService.stop(this) }
+                )
+            }
+        }
+
+        handleWakeLaunchIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleWakeLaunchIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        assistantViewModel.refreshAudioRoute()
+    }
+
+    private fun handleWakeLaunchIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(VoiceWakeService.EXTRA_START_LISTENING, false) == true) {
+            intent.removeExtra(VoiceWakeService.EXTRA_START_LISTENING)
+            if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                assistantViewModel.startListeningFromWake()
+            } else {
+                assistantViewModel.onPermissionDenied()
+            }
+        }
+    }
+
+    private fun requestPermissionsAndStartWakeService() {
+        val needed = buildList {
+            if (!hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !hasPermission(Manifest.permission.POST_NOTIFICATIONS)
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (needed.isEmpty()) {
+            VoiceWakeService.start(this)
+        } else {
+            wakePermissionsLauncher.launch(needed.toTypedArray())
+        }
+    }
+
+    private fun hasPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun configureWakeScreenFlags() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+    }
+}
