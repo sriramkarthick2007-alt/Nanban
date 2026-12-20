@@ -2,8 +2,8 @@ name: Build Android APK
 
 on:
   push:
-    branches: [ main ]
-  workflow_dispatch:
+    branches: [ 1 item ]
+  workflow_dispatch: null
 
 jobs:
   build:
