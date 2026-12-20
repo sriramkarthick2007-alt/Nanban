@@ -3,20 +3,29 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
 
-    <!-- Optional hardware declarations so devices without flash/camera stay eligible on Google Play -->
+    <!-- Optional hardware declarations so devices without flash/camera/telephony stay eligible on Google Play -->
     <uses-feature
         android:name="android.hardware.camera"
         android:required="false" />
     <uses-feature
         android:name="android.hardware.camera.flash"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.telephony"
         android:required="false" />
 
     <!-- Android 11+ (API 30+) package visibility queries for ActionExecutor -->
@@ -31,12 +40,19 @@
             <action android:name="android.intent.action.SET_ALARM" />
         </intent>
         <intent>
+            <action android:name="android.intent.action.SET_TIMER" />
+        </intent>
+        <intent>
             <action android:name="android.media.action.STILL_IMAGE_CAMERA" />
         </intent>
         <intent>
             <action android:name="android.intent.action.DIAL" />
         </intent>
+        <intent>
+            <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+        </intent>
         <package android:name="com.google.android.youtube" />
+        <package android:name="com.google.android.apps.youtube.music" />
         <package android:name="com.whatsapp" />
         <package android:name="com.whatsapp.w4b" />
         <package android:name="com.instagram.android" />
@@ -97,6 +113,34 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <!-- Lightweight incoming call announcement receiver (no foreground service, no call log access) -->
+        <receiver
+            android:name=".background.IncomingCallReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.PHONE_STATE" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Local battery-friendly reminder receiver (POST_NOTIFICATIONS + AlarmManager) -->
+        <receiver
+            android:name=".background.ReminderReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
+        <!-- Quick Settings tile ("Pangu") for one-tap voice assistant launch -->
+        <service
+            android:name=".background.NanbanTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_nanban_tile"
+            android:label="@string/tile_nanban_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
     </application>
 
 </manifest>

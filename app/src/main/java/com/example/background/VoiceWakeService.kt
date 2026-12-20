@@ -59,6 +59,9 @@ class VoiceWakeService : Service() {
     private var isDestroyed = false
 
     private val wakePhrases = listOf(
+        "pangu",
+        "hey pangu",
+        "பங்கு",
         "personal ai",
         "hey personal",
         "hey ai",

@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Personal AI"
+rootProject.name = "Pangu"
 
 include(":app")

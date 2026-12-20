@@ -1,29 +1,65 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.BatteryManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.background.LocalReminder
 import com.example.background.NotificationStore
 import com.example.background.NotificationSummary
+import com.example.background.ReminderManager
 import com.example.background.VoiceWakeService
 import com.example.data.ApiKeyStorage
 import com.example.data.AssistantAiRepository
-import com.example.data.MemoryItem
-import com.example.data.MemoryManager
+import com.example.data.GeminiVoice
+import com.example.data.MemoryVaultStore
 import com.example.data.MissingApiKeyException
+import com.example.data.QuickNotesStore
 import com.example.data.RoutedCommand
 import com.example.data.SpeechLanguage
+import com.example.data.VaultNoteEntry
+import com.example.data.VaultNotesCommand
+import com.example.data.VaultNotesParser
 import com.example.data.VoicePreferences
 import com.example.data.VoicePreferencesRepository
+import com.example.data.VoiceStyle
+import com.example.data.resolveDisplayNameForLanguage
 import com.example.ui.components.OrbMode
 import com.example.ui.components.TranscriptEntry
 import com.example.ui.components.TranscriptRole
+import com.example.ui.components.VaultScreenType
+import android.os.Build
+import android.view.KeyEvent
 import com.example.voice.ActionExecutor
+import com.example.voice.AmbientSoundPlayer
 import com.example.voice.AudioRouteChecker
+import com.example.voice.ContactLookup
+import com.example.voice.DEFAULT_SLEEP_TIMER_MINUTES
+import com.example.voice.DailyToolCommand
+import com.example.voice.DailyToolsParser
+import com.example.voice.GeminiLiveAudioPlayer
+import com.example.voice.ImageVisionHelper
+import com.example.voice.MediaControlExecutor
+import com.example.voice.MusicFunCommand
+import com.example.voice.MusicFunParser
 import com.example.voice.SpeechRecognitionManager
 import com.example.voice.TextToSpeechManager
+import com.example.voice.VoiceCuePlayer
+import com.example.voice.WiZCommand
+import com.example.voice.WiZCommandParser
+import com.example.voice.WiZController
+import com.example.voice.WiZResult
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -40,6 +76,21 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 private const val TAG = "AssistantViewModel"
+
+enum class CommsPermissionType {
+    READ_CONTACTS,
+    CALL_PHONE,
+    POST_NOTIFICATIONS
+}
+
+private data class PendingCommsAction(
+    val action: String,
+    val contactOrNumber: String,
+    val message: String,
+    val spokenReply: String,
+    val resolvedNumber: String? = null,
+    val resolvedDisplayName: String = ""
+)
 
 data class AssistantUiState(
     val orbMode: OrbMode = OrbMode.IDLE,
@@ -59,20 +110,47 @@ data class AssistantUiState(
     val notificationSummary: NotificationSummary = NotificationSummary(),
     val notificationAccessGranted: Boolean = false,
     val wakeServiceRunning: Boolean = false,
-    val savedMemories: List<MemoryItem> = emptyList(),
     val userApiKeyMasked: String = "",
     val hasBuildConfigApiKey: Boolean = false,
     val apiKeyFeedback: String = "",
-    val isMissingApiKeyError: Boolean = false
+    val isMissingApiKeyError: Boolean = false,
+    val showWelcomeDialog: Boolean = false,
+    val welcomeErrorMessage: String = "",
+    val pendingPermissionType: CommsPermissionType? = null,
+    val permissionRequestNonce: Int = 0,
+    val wizBulbIp: String = "",
+    val wizFeedback: String = "",
+    val isAmbientRainPlaying: Boolean = false,
+    val sleepTimerMinutes: Int = DEFAULT_SLEEP_TIMER_MINUTES,
+    val activeReminders: List<LocalReminder> = emptyList(),
+    val memoryItems: List<VaultNoteEntry> = emptyList(),
+    val quickNotes: List<VaultNoteEntry> = emptyList(),
+    val activeVaultScreen: VaultScreenType? = null,
+    val attachedImageBitmap: Bitmap? = null,
+    val attachedImageBase64: String? = null,
+    val isAnalyzingImage: Boolean = false
 )
 
 class AssistantViewModel(application: Application) : AndroidViewModel(application) {
     private val prefsRepo = VoicePreferencesRepository(application)
     private val apiKeyStorage = ApiKeyStorage(application)
+    private val wizController = WiZController(application)
+    private val mediaControlExecutor = MediaControlExecutor(application)
+    private val reminderManager = ReminderManager(application)
+    private val memoryVaultStore = MemoryVaultStore(application)
+    private val quickNotesStore = QuickNotesStore(application)
+    private val ambientSoundPlayer = AmbientSoundPlayer { playing, timerMinutes ->
+        _uiState.update {
+            it.copy(
+                isAmbientRainPlaying = playing,
+                sleepTimerMinutes = timerMinutes
+            )
+        }
+    }
     private val aiRepository = AssistantAiRepository(
         apiKeyProvider = { apiKeyStorage.resolveActiveApiKey() }
     )
-    private val memoryManager = MemoryManager(application)
+    private val cuePlayer = VoiceCuePlayer(application)
     private val actionExecutor by lazy {
         ActionExecutor(
             context = getApplication(),
@@ -84,43 +162,111 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     val uiState: StateFlow<AssistantUiState> = _uiState.asStateFlow()
 
     private var activeReplyJob: Job? = null
+    private var activeAudioJob: Job? = null
+    private var autoListenJob: Job? = null
+    @Volatile
+    private var shouldAutoResumeListening = false
     private var hasAutoGreetedThisSession = false
+    private var hasAlertedLowBattery = false
+    private var hasAlertedFullBattery = false
+    private var batteryReceiverRegistered = false
+    private var pendingCommsAction: PendingCommsAction? = null
+
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != Intent.ACTION_BATTERY_CHANGED) return
+            handleBatteryChanged(intent)
+        }
+    }
+
+    private fun handleSpeakingStateChanged(speaking: Boolean) {
+        val app = getApplication<Application>()
+        var finishedNaturally = false
+        _uiState.update { state ->
+            val wasSpeaking = state.orbMode == OrbMode.SPEAKING
+            val nextMode = when {
+                speaking -> OrbMode.SPEAKING
+                wasSpeaking -> OrbMode.IDLE
+                else -> state.orbMode
+            }
+            if (!speaking && wasSpeaking) {
+                finishedNaturally = true
+            }
+            state.copy(
+                orbMode = nextMode,
+                audioLevel = if (speaking) state.audioLevel else 0f
+            )
+        }
+        if (finishedNaturally) {
+            val shouldLoop = shouldAutoResumeListening && _uiState.value.preferences.liveConversationMode
+            shouldAutoResumeListening = false
+            if (shouldLoop) {
+                scheduleAutoListenAfterPause()
+            } else {
+                VoiceWakeService.resume(app)
+            }
+        }
+    }
+
+    private fun handleSpeechPulse(strength: Float) {
+        _uiState.update { state ->
+            if (strength > 0f) {
+                state.copy(
+                    audioLevel = strength,
+                    speechBeat = state.speechBeat + 1
+                )
+            } else {
+                state.copy(audioLevel = 0f)
+            }
+        }
+    }
 
     private val ttsManager = TextToSpeechManager(
         context = application,
-        onSpeakingChanged = { speaking ->
-            _uiState.update { state ->
-                val nextMode = when {
-                    speaking -> OrbMode.SPEAKING
-                    state.orbMode == OrbMode.SPEAKING -> OrbMode.IDLE
-                    else -> state.orbMode
-                }
-                if (nextMode == OrbMode.IDLE) {
-                    VoiceWakeService.resume(application)
-                }
-                state.copy(
-                    orbMode = nextMode,
-                    audioLevel = if (speaking) state.audioLevel else 0f
-                )
-            }
-        },
-        onSpeechPulse = { strength ->
-            _uiState.update { state ->
-                if (strength > 0f) {
-                    state.copy(
-                        audioLevel = strength,
-                        speechBeat = state.speechBeat + 1
-                    )
-                } else {
-                    state.copy(audioLevel = 0f)
-                }
-            }
-        }
+        onSpeakingChanged = ::handleSpeakingStateChanged,
+        onSpeechPulse = ::handleSpeechPulse
     )
+
+    private val geminiAudioPlayer = GeminiLiveAudioPlayer(
+        apiKeyProvider = { apiKeyStorage.resolveActiveApiKey() },
+        onSpeakingChanged = ::handleSpeakingStateChanged,
+        onSpeechPulse = ::handleSpeechPulse
+    )
+
+    private fun stopAllSpeech() {
+        activeAudioJob?.cancel()
+        activeAudioJob = null
+        geminiAudioPlayer.stop()
+        ttsManager.stop()
+    }
+
+    private fun speakWithSelectedVoice(text: String, prefs: VoicePreferences) {
+        stopAllSpeech()
+        val app = getApplication<Application>()
+        if (prefs.voiceStyle == VoiceStyle.GEMINI_LIVE) {
+            activeAudioJob = viewModelScope.launch {
+                val played = geminiAudioPlayer.speakOrFallback(
+                    text = text,
+                    voice = prefs.geminiVoice,
+                    language = prefs.speechLanguage
+                )
+                if (!played) {
+                    _uiState.update {
+                        it.copy(noticeText = app.getString(R.string.gemini_voice_fallback_notice))
+                    }
+                    ttsManager.speak(text, prefs.speechLanguage)
+                }
+            }
+        } else {
+            ttsManager.speak(text, prefs.speechLanguage)
+        }
+    }
 
     private val speechManager = SpeechRecognitionManager(
         context = application,
         onReady = {
+            // Haptic-only once the mic is open so the beep never bleeds into the recording.
+            cuePlayer.playStartListeningHapticOnly()
             _uiState.update {
                 it.copy(
                     orbMode = OrbMode.LISTENING,
@@ -129,6 +275,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     noticeText = ""
                 )
             }
+        },
+        onSpeechEnded = {
+            cuePlayer.playStopListeningCue()
         },
         onRmsNormalized = { level ->
             _uiState.update { it.copy(audioLevel = level) }
@@ -142,18 +291,10 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             }
         },
         onFinalText = { finalText ->
-            _uiState.update {
-                it.copy(
-                    liveTranscript = finalText,
-                    audioLevel = 0f
-                )
-            }
-            appendTranscriptEntry(
-                role = TranscriptRole.USER,
-                text = finalText,
-                languageLabel = _uiState.value.preferences.speechLanguage.label
-            )
-            sendVoiceCommandToAi(finalText)
+            handleFinalTranscript(finalText, emptyList())
+        },
+        onFinalCandidates = { primary, alternatives ->
+            handleFinalTranscript(primary, alternatives)
         },
         onErrorMessage = { message ->
             _uiState.update {
@@ -171,17 +312,40 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         }
     )
 
+    private fun handleFinalTranscript(finalText: String, alternatives: List<String>) {
+        _uiState.update {
+            it.copy(
+                liveTranscript = finalText,
+                audioLevel = 0f
+            )
+        }
+        appendTranscriptEntry(
+            role = TranscriptRole.USER,
+            text = finalText,
+            languageLabel = _uiState.value.preferences.speechLanguage.label
+        )
+        sendVoiceCommandToAi(finalText, alternatives)
+    }
+
     init {
         val app = getApplication<Application>()
         val initialSummary = NotificationStore.hydrate(app)
         val savedKey = apiKeyStorage.loadSavedApiKey()
+        val hasBuildKey = apiKeyStorage.hasBuildConfigKey()
+        if (savedKey.isNotEmpty() || hasBuildKey) {
+            aiRepository.prewarmConnection()
+        }
         _uiState.update {
             it.copy(
                 notificationSummary = initialSummary,
                 notificationAccessGranted = NotificationStore.isNotificationAccessGranted(app),
                 earphonesConnected = AudioRouteChecker.areEarphonesConnected(app),
                 userApiKeyMasked = apiKeyStorage.maskKey(savedKey),
-                hasBuildConfigApiKey = apiKeyStorage.hasBuildConfigKey()
+                hasBuildConfigApiKey = hasBuildKey,
+                wizBulbIp = wizController.loadBulbIp(),
+                activeReminders = reminderManager.getActiveReminders(),
+                memoryItems = memoryVaultStore.loadAll(),
+                quickNotes = quickNotesStore.loadAll()
             )
         }
 
@@ -198,20 +362,19 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         viewModelScope.launch {
-            memoryManager.memoriesFlow.collect { memories ->
-                _uiState.update { it.copy(savedMemories = memories) }
-            }
-        }
-
-        viewModelScope.launch {
             prefsRepo.preferences.collect { prefs ->
                 NotificationStore.syncPreferences(
                     context = app,
                     autoGreet = prefs.autoGreetOnUnlock,
                     readNotifications = prefs.readNotificationsAloud,
                     privacyMode = prefs.privacyModeEarphonesOnly,
-                    language = prefs.speechLanguage
+                    language = prefs.speechLanguage,
+                    userName = prefs.userName,
+                    announceCalls = prefs.announceIncomingCalls,
+                    speechRate = prefs.speechRate,
+                    speechPitch = prefs.speechPitch
                 )
+                ttsManager.applyVoiceTuning(prefs.speechRate, prefs.speechPitch)
                 _uiState.update {
                     it.copy(
                         preferences = prefs,
@@ -222,7 +385,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
-        // Honor Auto-greet on Unlock once per day after 5:00 AM.
+        // Honor Auto-greet on Unlock once per day after 5:00 AM, check onboarding, then watch battery levels.
         viewModelScope.launch {
             val initialPrefs = prefsRepo.preferences.first()
             NotificationStore.syncPreferences(
@@ -230,13 +393,38 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 autoGreet = initialPrefs.autoGreetOnUnlock,
                 readNotifications = initialPrefs.readNotificationsAloud,
                 privacyMode = initialPrefs.privacyModeEarphonesOnly,
-                language = initialPrefs.speechLanguage
+                language = initialPrefs.speechLanguage,
+                userName = initialPrefs.userName,
+                announceCalls = initialPrefs.announceIncomingCalls,
+                speechRate = initialPrefs.speechRate,
+                speechPitch = initialPrefs.speechPitch
             )
-            if (NotificationStore.shouldTriggerUnlockBriefingNow(app) && !hasAutoGreetedThisSession) {
+            ttsManager.applyVoiceTuning(initialPrefs.speechRate, initialPrefs.speechPitch)
+            val needsWelcome = !initialPrefs.isOnboardingDone || apiKeyStorage.resolveActiveApiKey().isBlank()
+            _uiState.update {
+                it.copy(
+                    preferences = initialPrefs,
+                    showWelcomeDialog = needsWelcome
+                )
+            }
+            if (!needsWelcome && NotificationStore.shouldTriggerUnlockBriefingNow(app) && !hasAutoGreetedThisSession) {
                 hasAutoGreetedThisSession = true
                 NotificationStore.markGreetedToday(app)
-                delay(450L)
+                delay(180L)
                 playMorningBriefing()
+            }
+            if (!batteryReceiverRegistered) {
+                try {
+                    ContextCompat.registerReceiver(
+                        app,
+                        batteryReceiver,
+                        IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                        ContextCompat.RECEIVER_NOT_EXPORTED
+                    )
+                    batteryReceiverRegistered = true
+                } catch (e: Exception) {
+                    Log.w(TAG, "Unable to register battery receiver", e)
+                }
             }
         }
     }
@@ -259,13 +447,254 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 showSettings = true,
                 userApiKeyMasked = apiKeyStorage.maskKey(savedKey),
                 hasBuildConfigApiKey = apiKeyStorage.hasBuildConfigKey(),
-                apiKeyFeedback = ""
+                apiKeyFeedback = "",
+                wizBulbIp = wizController.loadBulbIp(),
+                wizFeedback = "",
+                activeReminders = reminderManager.getActiveReminders(),
+                memoryItems = memoryVaultStore.loadAll(),
+                quickNotes = quickNotesStore.loadAll()
             )
         }
     }
 
     fun closeSettings() {
-        _uiState.update { it.copy(showSettings = false, apiKeyFeedback = "") }
+        _uiState.update { it.copy(showSettings = false, apiKeyFeedback = "", wizFeedback = "") }
+    }
+
+    fun openMemoryVault() {
+        _uiState.update {
+            it.copy(
+                showSettings = false,
+                memoryItems = memoryVaultStore.loadAll(),
+                activeVaultScreen = VaultScreenType.MEMORY_VAULT
+            )
+        }
+    }
+
+    fun openQuickNotes() {
+        _uiState.update {
+            it.copy(
+                showSettings = false,
+                quickNotes = quickNotesStore.loadAll(),
+                activeVaultScreen = VaultScreenType.QUICK_NOTES
+            )
+        }
+    }
+
+    fun closeVaultScreen() {
+        _uiState.update { it.copy(activeVaultScreen = null) }
+    }
+
+    fun addMemory(fact: String) {
+        _uiState.update { it.copy(memoryItems = memoryVaultStore.add(fact)) }
+    }
+
+    fun updateMemory(id: String, newFact: String) {
+        _uiState.update { it.copy(memoryItems = memoryVaultStore.update(id, newFact)) }
+    }
+
+    fun deleteMemory(id: String) {
+        _uiState.update { it.copy(memoryItems = memoryVaultStore.delete(id)) }
+    }
+
+    fun addQuickNote(note: String) {
+        _uiState.update { it.copy(quickNotes = quickNotesStore.add(note)) }
+    }
+
+    fun updateQuickNote(id: String, newNote: String) {
+        _uiState.update { it.copy(quickNotes = quickNotesStore.update(id, newNote)) }
+    }
+
+    fun deleteQuickNote(id: String) {
+        _uiState.update { it.copy(quickNotes = quickNotesStore.delete(id)) }
+    }
+
+    fun cancelReminder(id: Int) {
+        reminderManager.cancelReminder(id)
+        _uiState.update { it.copy(activeReminders = reminderManager.getActiveReminders()) }
+    }
+
+    fun onImageBitmapCaptured(bitmap: Bitmap) {
+        viewModelScope.launch {
+            val prepared = ImageVisionHelper.prepareBitmap(bitmap)
+            _uiState.update {
+                it.copy(
+                    attachedImageBitmap = prepared.previewBitmap,
+                    attachedImageBase64 = prepared.base64Jpeg,
+                    errorMessage = "",
+                    isMissingApiKeyError = false
+                )
+            }
+        }
+    }
+
+    fun onImageUriSelected(uri: Uri) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val prepared = ImageVisionHelper.prepareFromUri(app, uri)
+            if (prepared != null) {
+                _uiState.update {
+                    it.copy(
+                        attachedImageBitmap = prepared.previewBitmap,
+                        attachedImageBase64 = prepared.base64Jpeg,
+                        errorMessage = "",
+                        isMissingApiKeyError = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearAttachedImage() {
+        _uiState.update {
+            it.copy(
+                attachedImageBitmap = null,
+                attachedImageBase64 = null,
+                isAnalyzingImage = false
+            )
+        }
+    }
+
+    fun onCameraPermissionDenied() {
+        val app = getApplication<Application>()
+        val msg = app.getString(R.string.camera_permission_denied)
+        _uiState.update {
+            it.copy(
+                orbMode = OrbMode.ERROR,
+                errorMessage = msg
+            )
+        }
+        appendTranscriptEntry(TranscriptRole.LOG, msg, isError = true)
+    }
+
+    fun analyzeAttachedImage(questionPrompt: String) {
+        val base64 = _uiState.value.attachedImageBase64 ?: return
+        val cleanPrompt = questionPrompt.trim()
+        speechManager.stop()
+        stopAllSpeech()
+        activeReplyJob?.cancel()
+        autoListenJob?.cancel()
+        shouldAutoResumeListening = false
+
+        val app = getApplication<Application>()
+        val prefs = _uiState.value.preferences
+        _uiState.update {
+            it.copy(
+                orbMode = OrbMode.THINKING,
+                isAnalyzingImage = true,
+                liveTranscript = cleanPrompt,
+                assistantText = "",
+                errorMessage = "",
+                isMissingApiKeyError = false
+            )
+        }
+        appendTranscriptEntry(
+            role = TranscriptRole.USER,
+            text = "📷 $cleanPrompt",
+            languageLabel = prefs.speechLanguage.label
+        )
+
+        activeReplyJob = viewModelScope.launch {
+            try {
+                val reply = aiRepository.analyzeImage(
+                    base64Jpeg = base64,
+                    question = cleanPrompt,
+                    language = prefs.speechLanguage,
+                    userName = prefs.userName
+                )
+                _uiState.update {
+                    it.copy(
+                        orbMode = OrbMode.IDLE,
+                        isAnalyzingImage = false,
+                        assistantText = reply
+                    )
+                }
+                appendTranscriptEntry(TranscriptRole.ASSISTANT, reply, prefs.speechLanguage.label)
+                shouldAutoResumeListening = false
+                speakWithSelectedVoice(reply, prefs)
+            } catch (e: MissingApiKeyException) {
+                val msg = app.getString(R.string.error_missing_api_key)
+                _uiState.update {
+                    it.copy(
+                        orbMode = OrbMode.ERROR,
+                        isAnalyzingImage = false,
+                        errorMessage = msg,
+                        isMissingApiKeyError = true
+                    )
+                }
+                appendTranscriptEntry(TranscriptRole.LOG, msg, isError = true)
+            } catch (e: Exception) {
+                val msg = e.localizedMessage ?: "Couldn't analyze image."
+                _uiState.update {
+                    it.copy(
+                        orbMode = OrbMode.ERROR,
+                        isAnalyzingImage = false,
+                        errorMessage = msg
+                    )
+                }
+                appendTranscriptEntry(TranscriptRole.LOG, msg, isError = true)
+            }
+        }
+    }
+
+    fun saveWizBulbIp(rawIp: String) {
+        val app = getApplication<Application>()
+        val clean = rawIp.trim()
+        if (clean.isEmpty()) {
+            wizController.saveBulbIp("")
+            _uiState.update {
+                it.copy(
+                    wizBulbIp = "",
+                    wizFeedback = app.getString(R.string.wiz_ip_cleared_feedback)
+                )
+            }
+            return
+        }
+        val ok = wizController.saveBulbIp(clean)
+        _uiState.update {
+            if (ok) {
+                it.copy(
+                    wizBulbIp = clean,
+                    wizFeedback = app.getString(R.string.wiz_ip_saved_feedback, clean)
+                )
+            } else {
+                it.copy(
+                    wizFeedback = app.getString(R.string.wiz_ip_invalid_feedback)
+                )
+            }
+        }
+    }
+
+    fun testWizLight() {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            when (val res = wizController.toggleTestLight()) {
+                is WiZResult.Success -> _uiState.update {
+                    it.copy(wizFeedback = app.getString(R.string.wiz_test_success, res.detail))
+                }
+                WiZResult.MissingIp -> _uiState.update {
+                    it.copy(wizFeedback = app.getString(R.string.wiz_test_missing_ip))
+                }
+                WiZResult.InvalidIp -> _uiState.update {
+                    it.copy(wizFeedback = app.getString(R.string.wiz_ip_invalid_feedback))
+                }
+                is WiZResult.Failed -> _uiState.update {
+                    it.copy(wizFeedback = app.getString(R.string.wiz_test_failed, res.reason))
+                }
+            }
+        }
+    }
+
+    fun toggleAmbientRain() {
+        if (ambientSoundPlayer.isPlaying.value) {
+            ambientSoundPlayer.stop()
+        } else {
+            ambientSoundPlayer.startRain(_uiState.value.sleepTimerMinutes)
+        }
+    }
+
+    fun setSleepTimerMinutes(minutes: Int) {
+        ambientSoundPlayer.setTimerMinutes(minutes)
     }
 
     fun saveApiKey(rawKey: String) {
@@ -308,6 +737,75 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun completeWelcomeSetup(rawName: String, rawApiKey: String) {
+        val app = getApplication<Application>()
+        val cleanName = rawName.trim()
+        val trimmedKey = rawApiKey.trim()
+        if (trimmedKey.isEmpty()) {
+            _uiState.update {
+                it.copy(welcomeErrorMessage = app.getString(R.string.welcome_api_key_required_warning))
+            }
+            return
+        }
+        val saved = apiKeyStorage.saveApiKey(trimmedKey)
+        if (!saved) {
+            _uiState.update {
+                it.copy(welcomeErrorMessage = app.getString(R.string.api_key_save_failed))
+            }
+            return
+        }
+
+        aiRepository.prewarmConnection()
+        NotificationStore.syncPreferences(app, userName = cleanName)
+        viewModelScope.launch {
+            prefsRepo.setUserName(cleanName)
+            prefsRepo.setOnboardingDone(true)
+        }
+
+        val language = _uiState.value.preferences.speechLanguage
+        val displayName = resolveDisplayNameForLanguage(cleanName, language)
+        val welcomeSpeech = when (language) {
+            SpeechLanguage.TAMIL_IN -> if (displayName.isNotEmpty()) {
+                app.getString(R.string.welcome_tts_named_ta, displayName)
+            } else {
+                app.getString(R.string.welcome_tts_ta)
+            }
+            SpeechLanguage.TANGLISH -> if (displayName.isNotEmpty()) {
+                app.getString(R.string.welcome_tts_named_tanglish, displayName)
+            } else {
+                app.getString(R.string.welcome_tts_tanglish)
+            }
+            SpeechLanguage.ENGLISH_IN -> if (displayName.isNotEmpty()) {
+                app.getString(R.string.welcome_tts_named_en, displayName)
+            } else {
+                app.getString(R.string.welcome_tts_en)
+            }
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                preferences = state.preferences.copy(
+                    userName = cleanName,
+                    isOnboardingDone = true
+                ),
+                userApiKeyMasked = apiKeyStorage.maskKey(trimmedKey),
+                isMissingApiKeyError = false,
+                errorMessage = "",
+                showWelcomeDialog = false,
+                welcomeErrorMessage = "",
+                assistantText = welcomeSpeech,
+                orbMode = if (state.orbMode == OrbMode.ERROR) OrbMode.IDLE else state.orbMode
+            )
+        }
+        appendTranscriptEntry(
+            role = TranscriptRole.ASSISTANT,
+            text = welcomeSpeech,
+            languageLabel = language.label
+        )
+        shouldAutoResumeListening = false
+        speakWithSelectedVoice(welcomeSpeech, _uiState.value.preferences.copy(speechLanguage = language))
+    }
+
     fun toggleTranscriptSheet() {
         _uiState.update { it.copy(isTranscriptExpanded = !it.isTranscriptExpanded) }
     }
@@ -332,7 +830,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         val text = rawText.trim()
         if (text.isEmpty()) return
         speechManager.stop()
-        ttsManager.stop()
+        stopAllSpeech()
         _uiState.update {
             it.copy(
                 liveTranscript = text,
@@ -364,7 +862,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     fun replayTranscriptEntry(entry: TranscriptEntry) {
         if (entry.role == TranscriptRole.ASSISTANT || entry.role == TranscriptRole.BRIEFING) {
             speechManager.stop()
-            ttsManager.stop()
+            stopAllSpeech()
             speakRespectingPrivacy(entry.text, _uiState.value.preferences)
         }
     }
@@ -411,17 +909,322 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setLiveConversationMode(enabled: Boolean) {
+        if (!enabled) {
+            shouldAutoResumeListening = false
+            autoListenJob?.cancel()
+        }
+        viewModelScope.launch { prefsRepo.setLiveConversationMode(enabled) }
+    }
+
     fun setSpeechLanguage(language: SpeechLanguage) {
         NotificationStore.syncPreferences(getApplication(), language = language)
+        ttsManager.applyLanguage(language)
         viewModelScope.launch { prefsRepo.setSpeechLanguage(language) }
     }
 
-    fun deleteMemory(id: String) {
-        memoryManager.deleteMemory(id)
+    fun setVoiceStyle(style: VoiceStyle) {
+        _uiState.update { it.copy(preferences = it.preferences.copy(voiceStyle = style), noticeText = "") }
+        viewModelScope.launch { prefsRepo.setVoiceStyle(style) }
+    }
+
+    fun setGeminiVoice(voice: GeminiVoice) {
+        _uiState.update { it.copy(preferences = it.preferences.copy(geminiVoice = voice)) }
+        viewModelScope.launch { prefsRepo.setGeminiVoice(voice) }
+    }
+
+    fun setSpeechRate(rate: Float) {
+        val clamped = rate.coerceIn(0.8f, 1.4f)
+        ttsManager.applyVoiceTuning(clamped, _uiState.value.preferences.speechPitch)
+        NotificationStore.syncPreferences(getApplication(), speechRate = clamped)
+        _uiState.update { it.copy(preferences = it.preferences.copy(speechRate = clamped)) }
+        viewModelScope.launch { prefsRepo.setSpeechRate(clamped) }
+    }
+
+    fun setSpeechPitch(pitch: Float) {
+        val clamped = pitch.coerceIn(0.8f, 1.2f)
+        ttsManager.applyVoiceTuning(_uiState.value.preferences.speechRate, clamped)
+        NotificationStore.syncPreferences(getApplication(), speechPitch = clamped)
+        _uiState.update { it.copy(preferences = it.preferences.copy(speechPitch = clamped)) }
+        viewModelScope.launch { prefsRepo.setSpeechPitch(clamped) }
+    }
+
+    fun setUserName(name: String) {
+        val clean = name.trim()
+        NotificationStore.syncPreferences(getApplication(), userName = clean)
+        viewModelScope.launch { prefsRepo.setUserName(clean) }
+    }
+
+    fun setBatteryAlertsEnabled(enabled: Boolean) {
+        if (!enabled) {
+            hasAlertedLowBattery = false
+            hasAlertedFullBattery = false
+        }
+        viewModelScope.launch { prefsRepo.setBatteryAlertsEnabled(enabled) }
+    }
+
+    fun setAnnounceIncomingCalls(enabled: Boolean) {
+        NotificationStore.syncPreferences(getApplication(), announceCalls = enabled)
+        viewModelScope.launch { prefsRepo.setAnnounceIncomingCalls(enabled) }
+    }
+
+    fun onPermissionPromptLaunched() {
+        _uiState.update { it.copy(pendingPermissionType = null) }
+    }
+
+    fun onContactsPermissionResult(granted: Boolean) {
+        val pending = pendingCommsAction ?: return
+        pendingCommsAction = null
+        val app = getApplication<Application>()
+        val prefs = _uiState.value.preferences
+        if (!granted) {
+            val deniedMsg = when (prefs.speechLanguage) {
+                SpeechLanguage.TAMIL_IN -> app.getString(R.string.contacts_permission_needed_ta)
+                SpeechLanguage.TANGLISH -> app.getString(R.string.contacts_permission_needed_tanglish)
+                SpeechLanguage.ENGLISH_IN -> app.getString(R.string.contacts_permission_needed_en)
+            }
+            _uiState.update { it.copy(assistantText = deniedMsg, orbMode = OrbMode.IDLE) }
+            appendTranscriptEntry(TranscriptRole.LOG, deniedMsg, isError = true)
+            speakWithSelectedVoice(deniedMsg, prefs)
+            return
+        }
+        viewModelScope.launch {
+            executeCommsAction(pending.action, pending.contactOrNumber, pending.message, pending.spokenReply)
+        }
+    }
+
+    fun onCallPhonePermissionResult(granted: Boolean) {
+        val pending = pendingCommsAction ?: return
+        pendingCommsAction = null
+        val number = pending.resolvedNumber ?: return
+        val prefs = _uiState.value.preferences
+        viewModelScope.launch {
+            // Execute direct call if granted; otherwise ActionExecutor falls back to ACTION_DIAL.
+            val spoken = pending.spokenReply.ifBlank {
+                if (granted) "Calling ${pending.resolvedDisplayName.ifBlank { number }}."
+                else "Opening dialer for ${pending.resolvedDisplayName.ifBlank { number }}."
+            }
+            _uiState.update { it.copy(assistantText = spoken) }
+            appendTranscriptEntry(TranscriptRole.ASSISTANT, spoken, prefs.speechLanguage.label)
+            shouldAutoResumeListening = false
+            speakWithSelectedVoice(spoken, prefs)
+            delay(550L)
+            val log = actionExecutor.placePhoneCall(number, pending.resolvedDisplayName)
+            appendTranscriptEntry(TranscriptRole.LOG, log)
+        }
+    }
+
+    private suspend fun executeCommsAction(
+        action: String,
+        contactOrNumber: String,
+        message: String,
+        spokenReply: String
+    ) {
+        val app = getApplication<Application>()
+        val prefs = _uiState.value.preferences
+        val directNumber = ContactLookup.extractDirectPhoneNumber(contactOrNumber)
+        val resolvedPair: Pair<String, String>? = if (directNumber != null) {
+            contactOrNumber to directNumber
+        } else {
+            if (!ContactLookup.hasReadContactsPermission(app)) {
+                pendingCommsAction = PendingCommsAction(
+                    action = action,
+                    contactOrNumber = contactOrNumber,
+                    message = message,
+                    spokenReply = spokenReply
+                )
+                _uiState.update {
+                    it.copy(
+                        orbMode = OrbMode.IDLE,
+                        pendingPermissionType = CommsPermissionType.READ_CONTACTS,
+                        permissionRequestNonce = it.permissionRequestNonce + 1
+                    )
+                }
+                return
+            }
+            ContactLookup.findPhoneNumberByName(app, contactOrNumber)
+        }
+
+        if (resolvedPair == null) {
+            val notFoundMsg = when (prefs.speechLanguage) {
+                SpeechLanguage.TAMIL_IN -> app.getString(R.string.contact_not_found_ta)
+                SpeechLanguage.TANGLISH -> app.getString(R.string.contact_not_found_tanglish)
+                SpeechLanguage.ENGLISH_IN -> app.getString(R.string.contact_not_found_en)
+            }
+            _uiState.update { it.copy(assistantText = notFoundMsg, orbMode = OrbMode.IDLE) }
+            appendTranscriptEntry(TranscriptRole.ASSISTANT, notFoundMsg, prefs.speechLanguage.label)
+            shouldAutoResumeListening = false
+            speakWithSelectedVoice(notFoundMsg, prefs)
+            return
+        }
+
+        val (displayName, phoneNumber) = resolvedPair
+        if (action == "call") {
+            val hasCallPerm = ContextCompat.checkSelfPermission(
+                app,
+                Manifest.permission.CALL_PHONE
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasCallPerm) {
+                pendingCommsAction = PendingCommsAction(
+                    action = action,
+                    contactOrNumber = contactOrNumber,
+                    message = message,
+                    spokenReply = spokenReply,
+                    resolvedNumber = phoneNumber,
+                    resolvedDisplayName = displayName
+                )
+                _uiState.update {
+                    it.copy(
+                        orbMode = OrbMode.IDLE,
+                        pendingPermissionType = CommsPermissionType.CALL_PHONE,
+                        permissionRequestNonce = it.permissionRequestNonce + 1
+                    )
+                }
+                return
+            }
+        }
+
+        val reply = spokenReply.ifBlank {
+            when (action) {
+                "call" -> "Calling $displayName."
+                "whatsapp" -> "Opening WhatsApp for $displayName."
+                else -> "Opening SMS for $displayName."
+            }
+        }
+        _uiState.update { it.copy(assistantText = reply) }
+        appendTranscriptEntry(TranscriptRole.ASSISTANT, reply, prefs.speechLanguage.label)
+        shouldAutoResumeListening = false
+        speakWithSelectedVoice(reply, prefs)
+        delay(650L)
+
+        val log = when (action) {
+            "call" -> actionExecutor.placePhoneCall(phoneNumber, displayName)
+            "whatsapp" -> actionExecutor.openWhatsAppChat(phoneNumber, message, displayName)
+            "sms" -> actionExecutor.openSmsComposer(phoneNumber, message, displayName)
+            else -> null
+        }
+        if (log != null) {
+            appendTranscriptEntry(TranscriptRole.LOG, log)
+        }
+    }
+
+    private fun handleBatteryChanged(intent: Intent) {
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        if (level < 0 || scale <= 0) return
+        val percent = ((level * 100f) / scale).toInt().coerceIn(0, 100)
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+
+        if (percent >= 25 || isCharging) hasAlertedLowBattery = false
+        if (percent <= 95 || !isCharging) hasAlertedFullBattery = false
+
+        val state = _uiState.value
+        val prefs = state.preferences
+        if (!prefs.batteryAlertsEnabled || state.orbMode != OrbMode.IDLE) return
+
+        val app = getApplication<Application>()
+        val name = resolveDisplayNameForLanguage(prefs.userName, prefs.speechLanguage)
+        val alertText: String? = when {
+            percent < 20 && !isCharging && !hasAlertedLowBattery -> {
+                hasAlertedLowBattery = true
+                when (prefs.speechLanguage) {
+                    SpeechLanguage.TAMIL_IN -> if (name.isNotEmpty()) {
+                        app.getString(R.string.battery_low_alert_named_ta, name, percent)
+                    } else {
+                        app.getString(R.string.battery_low_alert_ta, percent)
+                    }
+                    SpeechLanguage.TANGLISH -> if (name.isNotEmpty()) {
+                        app.getString(R.string.battery_low_alert_named_tanglish, name, percent)
+                    } else {
+                        app.getString(R.string.battery_low_alert_tanglish, percent)
+                    }
+                    SpeechLanguage.ENGLISH_IN -> if (name.isNotEmpty()) {
+                        app.getString(R.string.battery_low_alert_named_en, name, percent)
+                    } else {
+                        app.getString(R.string.battery_low_alert_en, percent)
+                    }
+                }
+            }
+            percent >= 100 && isCharging && !hasAlertedFullBattery -> {
+                hasAlertedFullBattery = true
+                when (prefs.speechLanguage) {
+                    SpeechLanguage.TAMIL_IN -> if (name.isNotEmpty()) {
+                        app.getString(R.string.battery_full_alert_named_ta, name)
+                    } else {
+                        app.getString(R.string.battery_full_alert_ta)
+                    }
+                    SpeechLanguage.TANGLISH -> if (name.isNotEmpty()) {
+                        app.getString(R.string.battery_full_alert_named_tanglish, name)
+                    } else {
+                        app.getString(R.string.battery_full_alert_tanglish)
+                    }
+                    SpeechLanguage.ENGLISH_IN -> if (name.isNotEmpty()) {
+                        app.getString(R.string.battery_full_alert_named_en, name)
+                    } else {
+                        app.getString(R.string.battery_full_alert_en)
+                    }
+                }
+            }
+            else -> null
+        }
+
+        if (!alertText.isNullOrBlank()) {
+            _uiState.update { it.copy(assistantText = alertText) }
+            appendTranscriptEntry(
+                role = TranscriptRole.ASSISTANT,
+                text = alertText,
+                languageLabel = prefs.speechLanguage.label
+            )
+            shouldAutoResumeListening = false
+            speakWithSelectedVoice(alertText, prefs)
+        }
+    }
+
+    private fun scheduleAutoListenAfterPause() {
+        val app = getApplication<Application>()
+        autoListenJob?.cancel()
+        autoListenJob = viewModelScope.launch {
+            delay(500L)
+            if (!_uiState.value.preferences.liveConversationMode) return@launch
+            val currentMode = _uiState.value.orbMode
+            if (currentMode != OrbMode.IDLE) return@launch
+            val hasMic = ContextCompat.checkSelfPermission(
+                app,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasMic) {
+                VoiceWakeService.pause(app)
+                speechManager.startListening(_uiState.value.preferences.speechLanguage)
+            } else {
+                VoiceWakeService.resume(app)
+            }
+        }
+    }
+
+    fun bargeInAndListen(hasAudioPermission: Boolean) {
+        val app = getApplication<Application>()
+        shouldAutoResumeListening = false
+        autoListenJob?.cancel()
+        activeReplyJob?.cancel()
+        stopAllSpeech()
+        speechManager.stop()
+        if (!hasAudioPermission) {
+            onPermissionDenied()
+            return
+        }
+        VoiceWakeService.pause(app)
+        if (apiKeyStorage.resolveActiveApiKey().isNotEmpty()) {
+            aiRepository.prewarmConnection()
+        }
+        speechManager.startListening(_uiState.value.preferences.speechLanguage)
     }
 
     fun onMicPillTapped(hasAudioPermission: Boolean) {
         val current = _uiState.value
+        shouldAutoResumeListening = false
+        autoListenJob?.cancel()
         when (current.orbMode) {
             OrbMode.LISTENING -> {
                 speechManager.stop()
@@ -429,12 +1232,13 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 VoiceWakeService.resume(getApplication())
             }
             OrbMode.SPEAKING -> {
-                ttsManager.stop()
+                stopAllSpeech()
                 _uiState.update { it.copy(orbMode = OrbMode.IDLE) }
                 VoiceWakeService.resume(getApplication())
             }
             OrbMode.THINKING -> {
                 activeReplyJob?.cancel()
+                stopAllSpeech()
                 _uiState.update { it.copy(orbMode = OrbMode.IDLE) }
                 VoiceWakeService.resume(getApplication())
             }
@@ -444,8 +1248,11 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     return
                 }
                 VoiceWakeService.pause(getApplication())
-                ttsManager.stop()
+                stopAllSpeech()
                 activeReplyJob?.cancel()
+                if (apiKeyStorage.resolveActiveApiKey().isNotEmpty()) {
+                    aiRepository.prewarmConnection()
+                }
                 speechManager.startListening(current.preferences.speechLanguage)
             }
         }
@@ -454,7 +1261,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     fun startListeningFromWake() {
         val app = getApplication<Application>()
         VoiceWakeService.pause(app)
-        ttsManager.stop()
+        stopAllSpeech()
         activeReplyJob?.cancel()
         appendTranscriptEntry(
             role = TranscriptRole.LOG,
@@ -479,21 +1286,28 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
-    fun playMorningBriefing() {
+    fun playMorningBriefing(autoResumeAfter: Boolean = false) {
         val app = getApplication<Application>()
         activeReplyJob?.cancel()
+        autoListenJob?.cancel()
+        shouldAutoResumeListening = false
         speechManager.stop()
-        ttsManager.stop()
+        stopAllSpeech()
 
         val prefs = _uiState.value.preferences
         val earphonesConnected = AudioRouteChecker.areEarphonesConnected(app)
         val summary = NotificationStore.hydrate(app)
+        val batteryPercent = NotificationStore.readBatteryPercent(app)
+        val nowTimeLabel = NotificationStore.formatCurrentTime()
         val briefingText = NotificationStore.buildMorningBriefingText(
             summary = summary,
             language = prefs.speechLanguage,
             includeNotifications = prefs.readNotificationsAloud,
             earphonesConnected = earphonesConnected,
-            privacyModeEnabled = prefs.privacyModeEarphonesOnly
+            privacyModeEnabled = prefs.privacyModeEarphonesOnly,
+            batteryPercent = batteryPercent,
+            nowTimeLabel = nowTimeLabel,
+            userName = prefs.userName
         )
 
         _uiState.update {
@@ -514,12 +1328,21 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             text = briefingText,
             languageLabel = prefs.speechLanguage.label
         )
+        shouldAutoResumeListening = autoResumeAfter && prefs.liveConversationMode
         // Morning briefing is already privacy-aware (count-only on speaker when Privacy Mode is on).
-        ttsManager.speak(briefingText, prefs.speechLanguage)
+        speakWithSelectedVoice(briefingText, prefs)
     }
 
-    private fun sendVoiceCommandToAi(spokenText: String) {
+    private fun sendVoiceCommandToAi(spokenText: String, sttAlternatives: List<String> = emptyList()) {
+        // If a photo is currently attached, answer the spoken question directly with Gemini Vision.
+        if (!_uiState.value.attachedImageBase64.isNullOrEmpty()) {
+            analyzeAttachedImage(spokenText)
+            return
+        }
         activeReplyJob?.cancel()
+        autoListenJob?.cancel()
+        shouldAutoResumeListening = false
+        val app = getApplication<Application>()
         val prefs = _uiState.value.preferences
         _uiState.update {
             it.copy(
@@ -533,43 +1356,228 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
         activeReplyJob = viewModelScope.launch {
             try {
-                var routed = aiRepository.routeCommand(
-                    userText = spokenText,
-                    language = prefs.speechLanguage,
-                    includeNotificationsContext = prefs.readNotificationsAloud
-                )
-
-                // Handle persistent Personal Memory actions (save_memory / recall_memory).
-                when (routed.action) {
-                    "save_memory" -> {
-                        val key = routed.memoryKey.ifBlank { routed.target }.ifBlank { "note" }
-                        val value = routed.memoryValue.ifBlank { spokenText }
-                        val saved = memoryManager.saveMemoryItem(rawKey = key, rawValue = value)
-                        appendTranscriptEntry(
-                            role = TranscriptRole.LOG,
-                            text = "Memory saved: ${saved.key} → ${saved.value}"
-                        )
-                    }
-                    "recall_memory" -> {
-                        val query = routed.memoryKey.ifBlank { routed.target }.ifBlank { spokenText }
-                        val matches = memoryManager.search(query)
-                        appendTranscriptEntry(
-                            role = TranscriptRole.LOG,
-                            text = "Recalling memory for \"$query\" (${matches.size} checked)"
-                        )
-                        routed = if (matches.isNotEmpty()) {
-                            aiRepository.formulateMemoryAnswer(
-                                userQuestion = spokenText,
-                                matches = matches,
-                                language = prefs.speechLanguage
-                            )
-                        } else {
-                            routed.copy(
-                                spokenReply = "Sorry, adha pathi en kitta edhuvum save aagala."
-                            )
+                // 0. Intercept offline Personal Memory Vault & Quick Notes (works 100% offline without API key).
+                val vaultCommand = VaultNotesParser.parse(spokenText, sttAlternatives)
+                if (vaultCommand != null) {
+                    when (vaultCommand) {
+                        is VaultNotesCommand.SaveMemory -> {
+                            val updated = memoryVaultStore.add(vaultCommand.fact)
+                            _uiState.update { it.copy(memoryItems = updated) }
+                            val reply = VaultNotesParser.formatMemorySavedReply(prefs.speechLanguage)
+                            finishLocalActionReply(reply, "Memory saved: ${vaultCommand.fact}", prefs)
+                            return@launch
+                        }
+                        is VaultNotesCommand.SaveNote -> {
+                            val updated = quickNotesStore.add(vaultCommand.text)
+                            _uiState.update { it.copy(quickNotes = updated) }
+                            val reply = VaultNotesParser.formatNoteSavedReply(prefs.speechLanguage)
+                            finishLocalActionReply(reply, "Note saved: ${vaultCommand.text}", prefs)
+                            return@launch
+                        }
+                        VaultNotesCommand.ShowAndReadNotes -> {
+                            val allNotes = quickNotesStore.loadAll()
+                            _uiState.update {
+                                it.copy(
+                                    quickNotes = allNotes,
+                                    activeVaultScreen = VaultScreenType.QUICK_NOTES
+                                )
+                            }
+                            val reply = VaultNotesParser.formatReadNotesReply(allNotes, prefs.speechLanguage)
+                            finishLocalActionReply(reply, "Opened Quick Notes (${allNotes.size})", prefs, autoResume = false)
+                            return@launch
                         }
                     }
                 }
+
+                // 0.5. Intercept safe daily tools: Timers, Alarms, Local Reminders, Volume %, Good Morning/Night routines.
+                val dailyCommand = DailyToolsParser.parse(spokenText, sttAlternatives)
+                if (dailyCommand != null) {
+                    when (dailyCommand) {
+                        is DailyToolCommand.SetTimer -> {
+                            val log = actionExecutor.setTimer(dailyCommand.seconds, dailyCommand.label)
+                            val reply = DailyToolsParser.formatTimerReply(dailyCommand.seconds, prefs.speechLanguage)
+                            finishLocalActionReply(reply, log, prefs, autoResume = false)
+                            return@launch
+                        }
+                        is DailyToolCommand.SetAlarm -> {
+                            val log = actionExecutor.setAlarmWithLabel(dailyCommand.hour, dailyCommand.minute, dailyCommand.label)
+                            val reply = DailyToolsParser.formatAlarmReply(dailyCommand.hour, dailyCommand.minute, prefs.speechLanguage)
+                            finishLocalActionReply(reply, log, prefs, autoResume = false)
+                            return@launch
+                        }
+                        is DailyToolCommand.AddReminder -> {
+                            val needsNotifPerm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                            val scheduled = reminderManager.scheduleReminder(dailyCommand.message, dailyCommand.delayMinutes)
+                            _uiState.update {
+                                it.copy(
+                                    activeReminders = reminderManager.getActiveReminders(),
+                                    pendingPermissionType = if (needsNotifPerm) CommsPermissionType.POST_NOTIFICATIONS else it.pendingPermissionType,
+                                    permissionRequestNonce = if (needsNotifPerm) it.permissionRequestNonce + 1 else it.permissionRequestNonce
+                                )
+                            }
+                            val reply = DailyToolsParser.formatReminderAddedReply(scheduled.message, dailyCommand.delayMinutes, prefs.speechLanguage)
+                            finishLocalActionReply(reply, "Reminder set for ${scheduled.formattedTime()}: ${scheduled.message}", prefs)
+                            return@launch
+                        }
+                        DailyToolCommand.ListReminders -> {
+                            val list = reminderManager.getActiveReminders()
+                            _uiState.update { it.copy(activeReminders = list) }
+                            val preview = list.take(3).joinToString(", ") { "${it.message} (${it.formattedTime()})" }
+                            val reply = DailyToolsParser.formatRemindersListReply(list.size, preview, prefs.speechLanguage)
+                            finishLocalActionReply(reply, "Listed ${list.size} reminders", prefs)
+                            return@launch
+                        }
+                        is DailyToolCommand.SetVolumePercent -> {
+                            val pct = actionExecutor.setMediaVolumePercent(dailyCommand.percent)
+                            val reply = mediaControlExecutor.formatReply(
+                                if (pct >= 50) MusicFunCommand.VolumeUp else MusicFunCommand.VolumeDown,
+                                prefs.speechLanguage,
+                                volumePercent = pct
+                            )
+                            finishLocalActionReply(reply, "Media volume set to $pct%", prefs)
+                            return@launch
+                        }
+                        DailyToolCommand.GoodMorning -> {
+                            val wizOn = if (wizController.loadBulbIp().isNotBlank()) {
+                                wizController.execute(WiZCommand.TurnOn) is WiZResult.Success
+                            } else false
+                            val reply = DailyToolsParser.formatGoodMorningReply(
+                                rawName = prefs.userName,
+                                language = prefs.speechLanguage,
+                                timeLabel = NotificationStore.formatCurrentTime(),
+                                batteryPercent = NotificationStore.readBatteryPercent(app),
+                                wizTurnedOn = wizOn
+                            )
+                            finishLocalActionReply(reply, "Routine: Good Morning (WiZ on=$wizOn)", prefs)
+                            return@launch
+                        }
+                        DailyToolCommand.GoodNight -> {
+                            val wizOff = if (wizController.loadBulbIp().isNotBlank()) {
+                                wizController.execute(WiZCommand.TurnOff) is WiZResult.Success
+                            } else false
+                            actionExecutor.setMediaVolumePercent(25)
+                            val reply = DailyToolsParser.formatGoodNightReply(
+                                rawName = prefs.userName,
+                                language = prefs.speechLanguage,
+                                wizTurnedOff = wizOff
+                            )
+                            finishLocalActionReply(reply, "Routine: Good Night (WiZ off=$wizOff, vol=25%)", prefs, autoResume = false)
+                            return@launch
+                        }
+                    }
+                }
+
+                // 1. Intercept local Philips WiZ Smart Bulb UDP commands before calling Gemini.
+                val wizCommand = WiZCommandParser.parse(spokenText, sttAlternatives)
+                if (wizCommand != null) {
+                    val wizResult = wizController.execute(wizCommand)
+                    val reply = when (wizResult) {
+                        is WiZResult.Success -> WiZCommandParser.formatSuccessReply(wizCommand, prefs.speechLanguage)
+                        WiZResult.MissingIp, WiZResult.InvalidIp -> WiZCommandParser.formatMissingIpReply(prefs.speechLanguage)
+                        is WiZResult.Failed -> WiZCommandParser.formatFailedReply(prefs.speechLanguage)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            orbMode = if (wizResult is WiZResult.Success) OrbMode.IDLE else OrbMode.ERROR,
+                            assistantText = reply,
+                            noticeText = if (wizResult is WiZResult.Failed) wizResult.reason else ""
+                        )
+                    }
+                    appendTranscriptEntry(TranscriptRole.ASSISTANT, reply, prefs.speechLanguage.label)
+                    appendTranscriptEntry(
+                        TranscriptRole.LOG,
+                        when (wizResult) {
+                            is WiZResult.Success -> "WiZ UDP: $wizCommand"
+                            WiZResult.MissingIp -> "WiZ: No bulb IP configured"
+                            WiZResult.InvalidIp -> "WiZ: Invalid bulb IP"
+                            is WiZResult.Failed -> "WiZ error: ${wizResult.reason}"
+                        },
+                        isError = wizResult !is WiZResult.Success
+                    )
+                    shouldAutoResumeListening = prefs.liveConversationMode
+                    speakWithSelectedVoice(reply, prefs)
+                    return@launch
+                }
+
+                // 2. Intercept local Music, Media Volume, Song Search & Offline Sleep Sounds commands.
+                val musicFunCommand = MusicFunParser.parse(spokenText, sttAlternatives)
+                var funModeHint = ""
+                if (musicFunCommand != null) {
+                    when (musicFunCommand) {
+                        MusicFunCommand.TellJoke -> funModeHint = "joke"
+                        MusicFunCommand.TellRiddle -> funModeHint = "riddle"
+                        MusicFunCommand.PlayPause -> {
+                            mediaControlExecutor.dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                            val reply = mediaControlExecutor.formatReply(musicFunCommand, prefs.speechLanguage)
+                            finishLocalActionReply(reply, "Media: Play/Pause", prefs)
+                            return@launch
+                        }
+                        MusicFunCommand.NextTrack -> {
+                            mediaControlExecutor.dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+                            val reply = mediaControlExecutor.formatReply(musicFunCommand, prefs.speechLanguage)
+                            finishLocalActionReply(reply, "Media: Next track", prefs)
+                            return@launch
+                        }
+                        MusicFunCommand.PreviousTrack -> {
+                            mediaControlExecutor.dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                            val reply = mediaControlExecutor.formatReply(musicFunCommand, prefs.speechLanguage)
+                            finishLocalActionReply(reply, "Media: Previous track", prefs)
+                            return@launch
+                        }
+                        MusicFunCommand.VolumeUp -> {
+                            val pct = mediaControlExecutor.adjustMediaVolume(up = true)
+                            val reply = mediaControlExecutor.formatReply(musicFunCommand, prefs.speechLanguage, volumePercent = pct)
+                            finishLocalActionReply(reply, "Media volume: $pct%", prefs)
+                            return@launch
+                        }
+                        MusicFunCommand.VolumeDown -> {
+                            val pct = mediaControlExecutor.adjustMediaVolume(up = false)
+                            val reply = mediaControlExecutor.formatReply(musicFunCommand, prefs.speechLanguage, volumePercent = pct)
+                            finishLocalActionReply(reply, "Media volume: $pct%", prefs)
+                            return@launch
+                        }
+                        is MusicFunCommand.SearchAndPlay -> {
+                            val reply = mediaControlExecutor.formatReply(musicFunCommand, prefs.speechLanguage)
+                            finishLocalActionReply(reply, "Searching song: ${musicFunCommand.query}", prefs, autoResume = false)
+                            delay(500L)
+                            val launchLog = mediaControlExecutor.playSongByQuery(musicFunCommand.query)
+                            appendTranscriptEntry(TranscriptRole.LOG, launchLog)
+                            return@launch
+                        }
+                        is MusicFunCommand.StartRain -> {
+                            val mins = musicFunCommand.timerMinutes ?: _uiState.value.sleepTimerMinutes.let {
+                                if (it <= 0) DEFAULT_SLEEP_TIMER_MINUTES else it
+                            }
+                            ambientSoundPlayer.startRain(mins)
+                            val reply = mediaControlExecutor.formatReply(musicFunCommand, prefs.speechLanguage, timerMin = mins)
+                            finishLocalActionReply(reply, "Ambient rain started (${mins}m timer)", prefs, autoResume = false)
+                            return@launch
+                        }
+                        MusicFunCommand.StopAmbientSound -> {
+                            ambientSoundPlayer.stop()
+                            val reply = mediaControlExecutor.formatReply(musicFunCommand, prefs.speechLanguage)
+                            finishLocalActionReply(reply, "Ambient rain stopped", prefs)
+                            return@launch
+                        }
+                    }
+                }
+
+                val batteryPercent = NotificationStore.readBatteryPercent(app)
+                val nowTimeLabel = NotificationStore.formatCurrentTime()
+                val unreadCount = _uiState.value.notificationSummary.totalCount
+                val routed = aiRepository.routeCommand(
+                    userText = spokenText,
+                    language = prefs.speechLanguage,
+                    includeNotificationsContext = prefs.readNotificationsAloud,
+                    batteryPercent = batteryPercent,
+                    nowTimeLabel = nowTimeLabel,
+                    unreadCount = unreadCount,
+                    userName = prefs.userName,
+                    sttAlternatives = sttAlternatives,
+                    funModeHint = funModeHint,
+                    memoryVaultContext = memoryVaultStore.buildPromptContext()
+                )
 
                 val replyToSpeak = routed.spokenReply
                 _uiState.update {
@@ -585,17 +1593,47 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         role = TranscriptRole.LOG,
                         text = "Action: read_notifications"
                     )
-                    playMorningBriefing()
+                    playMorningBriefing(autoResumeAfter = true)
                     return@launch
                 }
 
-                // Immediately speak Gemini's natural Tanglish spoken_reply (respecting Privacy Mode).
+                // Quick missed call summary from existing NotificationListenerService captures (no Call Log permission).
+                if (routed.type == "action" && routed.action == "missed_calls") {
+                    val earphones = AudioRouteChecker.areEarphonesConnected(app)
+                    val summary = NotificationStore.hydrate(app)
+                    val missedText = NotificationStore.buildMissedCallSummaryText(
+                        summary = summary,
+                        language = prefs.speechLanguage,
+                        earphonesConnected = earphones,
+                        privacyModeEnabled = prefs.privacyModeEarphonesOnly
+                    )
+                    _uiState.update { it.copy(assistantText = missedText, earphonesConnected = earphones) }
+                    appendTranscriptEntry(TranscriptRole.ASSISTANT, missedText, prefs.speechLanguage.label)
+                    shouldAutoResumeListening = prefs.liveConversationMode
+                    speakWithSelectedVoice(missedText, prefs)
+                    return@launch
+                }
+
+                // Voice-initiated Call / WhatsApp / SMS using ContactsContract + standard Android Intents.
+                if (routed.type == "action" && routed.action in listOf("call", "whatsapp", "sms")) {
+                    val contactOrNumber = routed.contactName.ifBlank { routed.target }
+                    executeCommsAction(
+                        action = routed.action,
+                        contactOrNumber = contactOrNumber,
+                        message = routed.message,
+                        spokenReply = replyToSpeak
+                    )
+                    return@launch
+                }
+
+                // Immediately speak Gemini's natural spoken_reply (respecting Privacy Mode).
                 if (replyToSpeak.isNotBlank()) {
                     appendTranscriptEntry(
                         role = TranscriptRole.ASSISTANT,
                         text = replyToSpeak,
                         languageLabel = prefs.speechLanguage.label
                     )
+                    shouldAutoResumeListening = prefs.liveConversationMode
                     speakRespectingPrivacy(replyToSpeak, prefs)
                 } else {
                     val emptyMsg = "Router returned an empty spoken reply."
@@ -613,14 +1651,12 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 // Execute device action safely if Gemini routed a hardware/app action.
-                if (routed.action != "save_memory" && routed.action != "recall_memory") {
-                    val actionLog = actionExecutor.execute(routed)
-                    if (actionLog != null) {
-                        appendTranscriptEntry(
-                            role = TranscriptRole.LOG,
-                            text = actionLog
-                        )
-                    }
+                val actionLog = actionExecutor.execute(routed)
+                if (actionLog != null) {
+                    appendTranscriptEntry(
+                        role = TranscriptRole.LOG,
+                        text = actionLog
+                    )
                 }
             } catch (e: MissingApiKeyException) {
                 val app = getApplication<Application>()
@@ -694,17 +1730,43 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             } else {
                 "Earphones not connected. Full details are shown on screen."
             }
-            ttsManager.speak(safeSpeakerText, prefs.speechLanguage)
+            speakWithSelectedVoice(safeSpeakerText, prefs)
             return
         }
 
-        ttsManager.speak(text, prefs.speechLanguage)
+        speakWithSelectedVoice(text, prefs)
+    }
+
+    private fun finishLocalActionReply(
+        reply: String,
+        logMessage: String,
+        prefs: VoicePreferences,
+        autoResume: Boolean = prefs.liveConversationMode
+    ) {
+        _uiState.update { it.copy(orbMode = OrbMode.IDLE, assistantText = reply) }
+        appendTranscriptEntry(TranscriptRole.ASSISTANT, reply, prefs.speechLanguage.label)
+        appendTranscriptEntry(TranscriptRole.LOG, logMessage)
+        shouldAutoResumeListening = autoResume
+        speakWithSelectedVoice(reply, prefs)
     }
 
     override fun onCleared() {
         super.onCleared()
+        if (batteryReceiverRegistered) {
+            try {
+                getApplication<Application>().unregisterReceiver(batteryReceiver)
+            } catch (_: Exception) {
+            }
+            batteryReceiverRegistered = false
+        }
+        shouldAutoResumeListening = false
+        autoListenJob?.cancel()
         activeReplyJob?.cancel()
+        activeAudioJob?.cancel()
         speechManager.stop()
+        ambientSoundPlayer.release()
+        geminiAudioPlayer.shutdown()
         ttsManager.shutdown()
+        cuePlayer.release()
     }
 }

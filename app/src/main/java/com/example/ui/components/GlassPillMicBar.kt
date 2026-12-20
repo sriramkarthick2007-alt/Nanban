@@ -217,9 +217,8 @@ fun GlassPillMicBar(
                 )
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
-
             if (isListening) {
+                Spacer(modifier = Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
                         .height(4.dp)
@@ -227,7 +226,8 @@ fun GlassPillMicBar(
                         .clip(RoundedCornerShape(50))
                         .background(AmberRadiance)
                 )
-            } else {
+            } else if (languageTag.isNotBlank()) {
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = languageTag,
                     style = MaterialTheme.typography.labelSmall.copy(

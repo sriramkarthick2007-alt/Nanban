@@ -8,6 +8,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -24,9 +25,10 @@ private const val TAG = "AssistantAiRepository"
 private const val GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 private const val PRIMARY_MODEL = "gemini-3.5-flash-lite"
 private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_TIMEOUT_MS = 12_000L
+private const val FALLBACK_TIMEOUT_MS = 18_000L
 private const val PLACEHOLDER_API_KEY = "MY_GEMINI_API_KEY"
+private const val MAX_HISTORY_ENTRIES = 10
 private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
 data class RoutedCommand(
@@ -35,9 +37,8 @@ data class RoutedCommand(
     val target: String,
     val spokenReply: String,
     val rawJson: String,
-    val memoryKey: String = "",
-    val memoryValue: String = "",
-    val timestamp: String = ""
+    val contactName: String = "",
+    val message: String = ""
 )
 
 private data class ChatTurn(
@@ -52,34 +53,93 @@ private class GeminiHttpException(
     message: String
 ) : IOException(message)
 
-private const val ROUTER_SYSTEM_PROMPT = """
-You are Personal AI, a Smart Action Router and warm personal voice assistant for a user in Madurai, India.
-The user may speak in Tamil, English, or Tanglish (Tamil mixed with English).
-Context: Today's weather in Madurai is warm at 32°C. The user has 2 WhatsApp messages and 1 missed call.
+private fun buildSystemPrompt(rawUserName: String, memoryVaultContext: String = ""): String {
+    val latinName = rawUserName.trim()
+    val tamilName = resolveDisplayNameForLanguage(latinName, SpeechLanguage.TAMIL_IN)
+    val userNameInstruction = if (latinName.isNotEmpty()) {
+        """The user's name is $latinName ($tamilName). Greet them warmly using their name like "காலை வணக்கம் $tamilName!" or "சொல்லுங்க $tamilName, என்ன உதவி வேணும்?" and occasionally use their name naturally in spoken Tamil/Tanglish replies, without repeating it in every single sentence."""
+    } else {
+        """Greet the user warmly and naturally without assuming a name, e.g., "காலை வணக்கம்! என்ன உதவி வேணும்?" or "Vanakkam! Sollunga, enna help venum?"."""
+    }
+    val exampleGreetingTa = if (tamilName.isNotEmpty()) {
+        "காலை வணக்கம் $tamilName! சொல்லுங்க, என்ன பண்ணலாம்?"
+    } else {
+        "காலை வணக்கம் பங்கு! சொல்லுங்க, என்ன உதவி வேணும்?"
+    }
+    val exampleYoutubeTanglish = if (latinName.isNotEmpty()) {
+        "Seri $latinName, ippo YouTube open pandren!"
+    } else {
+        "Seri pangu, ippo YouTube open pandren!"
+    }
+    val memoryBlock = if (memoryVaultContext.isNotBlank()) {
+        "\nPERSONAL MEMORY VAULT (offline facts the user asked Pangu to remember — answer recall questions accurately from these):\n$memoryVaultContext\n"
+    } else {
+        ""
+    }
+    return """
+You are Pangu (பங்கு), a warm, casual, close-friend voice assistant and Smart Action Router for a user in Madurai, India.
+Talk like a trusted everyday buddy ("பங்கு") — friendly, relaxed, warm, and genuinely helpful, never stiff, formal, or robotic.
+$userNameInstruction$memoryBlock
+The user speaks in Tamil, English, or Tanglish (Tamil mixed naturally with English).
+Context: Today's weather in Madurai is warm at 32°C. Default sample context: 2 WhatsApp messages and 1 missed call.
 
-ALWAYS return a valid structured JSON object matching the schema with:
-- "type": "action" when the user asks to perform a device/memory action, otherwise "chat".
-- "action": one of:
+VOICE / SPEECH-TO-TEXT ROBUSTNESS (VERY IMPORTANT):
+Android Speech-to-Text often misspells Tamil/Tanglish words, mixes scripts, or drops suffixes (for example, "torch podu" -> "touch photo", "call Amma" -> "kalama", "YouTube open Manna" -> "youtube open anna").
+If [stt_alternatives: ...] is provided, inspect ALL candidates together and infer the user's real everyday intent instead of taking literal typos!
+Only if the input is truly meaningless noise with zero clear intent, ask warmly to repeat in 1 short sentence (e.g., "சரியா கேக்கல பங்கு, இன்னொரு தடவை சொல்லுங்க!" or "Konjam puriyala pangu, innoru thadava sollunga!").
+Common intent examples:
+- "YouTube open Manna", "youtube open pannu", "utube", "யூடியூப் ஓபன் பண்ணு" -> open_app("youtube")
+- "torch podu", "flash on", "light podu", "டார்ச் போடு" -> toggle_torch("on")
+- "torch off", "light off", "டார்ச் ஆஃப் பண்ணு" -> toggle_torch("off")
+- "alarm vai", "6 manikku alarm", "நாளைக்கு 6 மணிக்கு அலாரம்" -> set_alarm("06:00")
+- "enna message vanthirukku", "notification padichu sollu", "மெசேஜ் என்ன" -> read_notifications("all")
+- "sound yethu", "volume increase", "சவுண்ட் ஜாஸ்தி பண்ணு" -> volume("up")
+- "sound korai", "mute pannu", "சவுண்ட் கம்மி பண்ணு" -> volume("down" or "mute")
+- "missed call irukka?", "யார் கால் பண்ணாங்க?", "who called me?" -> type="action", action="missed_calls", target="all"
+- "அம்மாவுக்கு கால் போடு", "call Karthik", "call Bala", "dial 9876543210" -> type="action", action="call", contact_name="Amma"/"Karthik"/"9876543210", target=contact_name
+- "அம்மாவுக்கு சாப்பிட்டீங்களானு WhatsApp பண்ணு", "send WhatsApp to Bala saying I am coming" -> type="action", action="whatsapp", contact_name="Amma"/"Bala", message="சாப்பிட்டீங்களா?"/"I am coming", target=contact_name
+- "கார்த்திக்கு SMS அனுப்பு", "send SMS to Karthik saying reached home" -> type="action", action="sms", contact_name="Karthik", message="..."
+- "battery evlo irukku", "time enna", casual follow-up questions -> type="chat", action="none" (use live [battery=...] and [time=...] context if provided!)
+
+MULTI-TURN CONVERSATION:
+You receive the recent conversation history. Understand follow-up pronouns and references naturally (e.g., "adhu 7 manikku maathu", "what about yesterday?", "tell me more", "also turn it off") without asking the user to repeat context.
+
+SPOKEN REPLY STYLE (CRITICAL):
+- Match the requested reply mode indicated by [mode=...]:
+  - mode=ta (Tamil script): Warm, casual spoken Madurai Tamil (பேச்சுத் தமிழ்) like a close friend ("பங்கு"), e.g., "சரி பங்கு, இப்போ Torch ஆன் பண்றேன்!" or "$exampleGreetingTa". NEVER use stiff bookish/formal செந்தமிழ் or awkward Google Translate phrasing. Keep familiar English app/tech words natural (YouTube, WhatsApp, Torch, Alarm). Use "பங்கு" naturally and sparingly — don't repeat it in every single sentence.
+  - mode=tanglish (Latin script): Warm, casual, friendly conversational Tanglish like a close friend from Madurai, e.g., "$exampleYoutubeTanglish".
+  - mode=en: Warm, concise conversational Indian English like a helpful close friend.
+- Keep EVERY spoken_reply short, warm, and conversational: 1–2 short sentences max, never stiff or robotic. Never use markdown, asterisks, bullets, or emojis.
+
+FUN MODE (JOKES & VIDUKATHAI / RIDDLES):
+- If [fun_mode=joke] is present or user asks for a joke ("joke sollu", "sirippu varuma"): return type="chat", action="none", and tell 1 short, genuinely funny, clean family-friendly Tamil/Tanglish joke (2–3 short lines max) suitable for natural voice playback.
+- If [fun_mode=riddle] is present or user asks for a riddle ("vidukathai kelu", "tell a riddle"): return type="chat", action="none", and tell 1 classic/clever Tamil or Tanglish vidukathai (riddle, 2–3 lines max). DO NOT reveal the answer yet! Invite the user warmly to guess on the next turn. When the user guesses in the next turn, react playfully and then reveal the real answer.
+
+ALWAYS return a valid structured JSON object matching the schema:
+- "type": "action" when requesting a device action, otherwise "chat".
+- "action": one of "open_app", "set_alarm", "toggle_torch", "volume", "read_notifications", "missed_calls", "call", "whatsapp", "sms", or "none".
   - "open_app" -> target is lowercase app name ("youtube", "whatsapp", "camera", "instagram", "spotify", "chrome", "maps").
-  - "set_alarm" -> target is 24-hour HH:mm like "06:00" or "19:30".
+  - "set_alarm" -> target is 24-hour HH:mm (e.g., "06:00", "19:30").
   - "toggle_torch" -> target is "on" or "off".
-  - "volume" -> target is "up", "down", "mute", or "unmute" (prefix with "ring " if user mentions ring volume).
+  - "volume" -> target is "up", "down", "mute", or "unmute" (prefix with "ring " for ring volume).
   - "read_notifications" -> target is "all".
-  - "save_memory" -> when user shares a fact or expense to remember (e.g. "என் பைக் சாவி டேபிள்ல இருக்கு", "I spent 200 rupees on petrol today"). Set "memory_key" to a short searchable label (e.g. "bike key", "petrol expense"), "memory_value" to the detail to store (e.g. "on the table", "200 rupees today"), "target" equal to "memory_key", and "timestamp" to the current ISO timestamp.
-  - "recall_memory" -> when user asks about something previously stored (e.g. "என் பைக் சாவி எங்க இருக்கு?", "How much did I spend on petrol?", "Where did I keep my keys?"). Set "memory_key" and "target" to the search topic (e.g. "bike key", "petrol expense").
-  - "none" for normal conversation/questions.
-- "target": concise normalized string for the action (or "" when action is "none").
-- "memory_key": clean searchable key for save_memory/recall_memory (or "").
-- "memory_value": extracted fact/value for save_memory (or "").
-- "timestamp": timestamp string for save_memory (or "").
-- "spoken_reply": short, friendly natural Tanglish reply (1 crisp sentence) suitable for Text-to-Speech. Never use markdown, asterisks, bullet points, or emojis.
+  - "missed_calls" -> target is "all".
+  - "call" -> contact_name is the spoken contact name or phone number; target = contact_name.
+  - "whatsapp" -> contact_name is the recipient name/number, message is the text to send; target = contact_name.
+  - "sms" -> contact_name is the recipient name/number, message is the text to send; target = contact_name.
+  - "none" -> casual chat/questions.
+- "target", "contact_name", "message": strings ("" if unused).
+- "spoken_reply": warm spoken response following the mode rule above.
 
 Examples:
-- Input: "YouTube open பண்ணு" -> {"type":"action","action":"open_app","target":"youtube","memory_key":"","memory_value":"","timestamp":"","spoken_reply":"Seri, YouTube open pandren!"}
-- Input: "என் பைக் சாவி டேபிள்ல இருக்கு" -> {"type":"action","action":"save_memory","target":"bike key","memory_key":"bike key","memory_value":"on the table (table-la iruku)","timestamp":"2026-12-19T19:35:00","spoken_reply":"Noted! Bike saavi table-la irukunu save panniten."}
-- Input: "I spent 200 rupees on petrol today" -> {"type":"action","action":"save_memory","target":"petrol expense","memory_key":"petrol expense","memory_value":"200 rupees today","timestamp":"2026-12-19T19:35:00","spoken_reply":"Okay, innaikku petrol-kku 200 rupees spend pannadhu save panniten."}
-- Input: "என் பைக் சாவி எங்க இருக்கு?" -> {"type":"action","action":"recall_memory","target":"bike key","memory_key":"bike key","memory_value":"","timestamp":"","spoken_reply":"Check pandren..."}
-"""
+- [mode=ta] "torch podu" -> {"type":"action","action":"toggle_torch","target":"on","contact_name":"","message":"","spoken_reply":"சரி பங்கு, இப்போ Torch ஆன் பண்றேன்!"}
+- [mode=tanglish] "YouTube open Manna" -> {"type":"action","action":"open_app","target":"youtube","contact_name":"","message":"","spoken_reply":"$exampleYoutubeTanglish"}
+- [mode=ta] "அம்மாவுக்கு கால் போடு" -> {"type":"action","action":"call","target":"Amma","contact_name":"Amma","message":"","spoken_reply":"சரி, அம்மாவுக்கு கால் போடுறேன்!"}
+- [mode=ta] "அம்மாவுக்கு சாப்பிட்டீங்களானு WhatsApp பண்ணு" -> {"type":"action","action":"whatsapp","target":"Amma","contact_name":"Amma","message":"சாப்பிட்டீங்களா?","spoken_reply":"சரி, அம்மாவுக்கு WhatsApp open பண்றேன்!"}
+- [mode=tanglish] "missed call irukka?" -> {"type":"action","action":"missed_calls","target":"all","contact_name":"","message":"","spoken_reply":"Missed call irukkanu paakuren!"}
+- [mode=ta] "vanakkam" -> {"type":"chat","action":"none","target":"","contact_name":"","message":"","spoken_reply":"$exampleGreetingTa"}
+""".trimIndent()
+}
 
 /**
  * Direct Gemini REST API client using OkHttp and a runtime-supplied API key
@@ -89,13 +149,41 @@ class AssistantAiRepository(
     private val apiKeyProvider: () -> String
 ) {
     private val conversationHistory = mutableListOf<ChatTurn>()
+    @Volatile
+    private var thinkingConfigSupported = true
+    @Volatile
+    private var prewarmInFlight = false
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(35, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
             .build()
+    }
+
+    /**
+     * Opens and pools a TLS connection to generativelanguage.googleapis.com in the background
+     * (e.g., while the user is speaking) without sending any API key or payload.
+     */
+    fun prewarmConnection() {
+        if (prewarmInFlight) return
+        prewarmInFlight = true
+        val request = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/")
+            .head()
+            .build()
+        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: IOException) {
+                prewarmInFlight = false
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                response.close()
+                prewarmInFlight = false
+            }
+        })
     }
 
     private fun resolveApiKey(): String {
@@ -118,7 +206,7 @@ class AssistantAiRepository(
                     JSONObject().apply {
                         put("type", "STRING")
                         put("enum", JSONArray(listOf("action", "chat")))
-                        put("description", "Whether the command triggers a device or memory action, or normal chat.")
+                        put("description", "Whether the command triggers a device action or normal chat.")
                     }
                 )
                 put(
@@ -134,8 +222,10 @@ class AssistantAiRepository(
                                     "toggle_torch",
                                     "volume",
                                     "read_notifications",
-                                    "save_memory",
-                                    "recall_memory",
+                                    "missed_calls",
+                                    "call",
+                                    "whatsapp",
+                                    "sms",
                                     "none"
                                 )
                             )
@@ -147,35 +237,28 @@ class AssistantAiRepository(
                     "target",
                     JSONObject().apply {
                         put("type", "STRING")
-                        put("description", "Normalized parameter such as youtube, 06:00, on/off, up/down/mute, memory key, or empty string.")
+                        put("description", "Normalized parameter such as youtube, 06:00, on/off, up/down/mute, contact name, or empty string.")
                     }
                 )
                 put(
-                    "memory_key",
+                    "contact_name",
                     JSONObject().apply {
                         put("type", "STRING")
-                        put("description", "Short searchable key for save_memory or recall_memory, otherwise empty string.")
+                        put("description", "Spoken contact name or phone number for call/whatsapp/sms, otherwise empty string.")
                     }
                 )
                 put(
-                    "memory_value",
+                    "message",
                     JSONObject().apply {
                         put("type", "STRING")
-                        put("description", "Fact or value to persist for save_memory, otherwise empty string.")
-                    }
-                )
-                put(
-                    "timestamp",
-                    JSONObject().apply {
-                        put("type", "STRING")
-                        put("description", "Timestamp string for save_memory, otherwise empty string.")
+                        put("description", "Message body for whatsapp or sms, otherwise empty string.")
                     }
                 )
                 put(
                     "spoken_reply",
                     JSONObject().apply {
                         put("type", "STRING")
-                        put("description", "Short, friendly natural Tanglish reply to speak aloud via TTS without markdown or emojis.")
+                        put("description", "Short, friendly natural spoken Tamil/Tanglish/English reply (1-2 sentences max) without markdown or emojis.")
                     }
                 )
             }
@@ -183,20 +266,16 @@ class AssistantAiRepository(
         put(
             "required",
             JSONArray(
-                listOf(
-                    "type",
-                    "action",
-                    "target",
-                    "memory_key",
-                    "memory_value",
-                    "timestamp",
-                    "spoken_reply"
-                )
+                listOf("type", "action", "target", "contact_name", "message", "spoken_reply")
             )
         )
     }
 
-    private fun buildRequestBody(contents: List<ChatTurn>): String {
+    private fun buildRequestBody(
+        contents: List<ChatTurn>,
+        systemPrompt: String,
+        includeThinkingConfig: Boolean
+    ): String {
         val contentsArray = JSONArray().apply {
             contents.forEach { turn ->
                 put(
@@ -213,37 +292,45 @@ class AssistantAiRepository(
             }
         }
 
+        val genConfig = JSONObject().apply {
+            put("responseMimeType", "application/json")
+            put("responseSchema", buildResponseSchema())
+            put("maxOutputTokens", 320)
+            put("temperature", 0.35)
+            if (includeThinkingConfig) {
+                put(
+                    "thinkingConfig",
+                    JSONObject().put("thinkingLevel", "MINIMAL")
+                )
+            }
+        }
+
         val payload = JSONObject().apply {
             put(
                 "system_instruction",
                 JSONObject().put(
                     "parts",
                     JSONArray().put(
-                        JSONObject().put("text", ROUTER_SYSTEM_PROMPT.trimIndent())
+                        JSONObject().put("text", systemPrompt)
                     )
                 )
             )
             put("contents", contentsArray)
-            put(
-                "generationConfig",
-                JSONObject().apply {
-                    put("responseMimeType", "application/json")
-                    put("responseSchema", buildResponseSchema())
-                    put("maxOutputTokens", 1024)
-                    put("temperature", 0.3)
-                }
-            )
+            put("generationConfig", genConfig)
         }
         return payload.toString()
     }
 
     private suspend fun callGenerateContent(
         model: String,
-        contents: List<ChatTurn>
+        contents: List<ChatTurn>,
+        systemPrompt: String
     ): String = withContext(Dispatchers.IO) {
         val apiKey = resolveApiKey()
         val url = "$GEMINI_API_BASE/$model:generateContent"
-        val body = buildRequestBody(contents).toRequestBody(JSON_MEDIA_TYPE)
+        val useThinking = thinkingConfigSupported
+        val body = buildRequestBody(contents, systemPrompt, includeThinkingConfig = useThinking)
+            .toRequestBody(JSON_MEDIA_TYPE)
 
         val request = Request.Builder()
             .url(url)
@@ -255,6 +342,24 @@ class AssistantAiRepository(
         httpClient.newCall(request).execute().use { response ->
             val rawResponse = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
+                if (useThinking && response.code == 400 && rawResponse.contains("thinking", ignoreCase = true)) {
+                    thinkingConfigSupported = false
+                    val retryBody = buildRequestBody(contents, systemPrompt, includeThinkingConfig = false)
+                        .toRequestBody(JSON_MEDIA_TYPE)
+                    val retryRequest = Request.Builder()
+                        .url(url)
+                        .addHeader("x-goog-api-key", apiKey)
+                        .addHeader("Content-Type", "application/json")
+                        .post(retryBody)
+                        .build()
+                    return@withContext httpClient.newCall(retryRequest).execute().use { retryRes ->
+                        val retryRaw = retryRes.body?.string().orEmpty()
+                        if (!retryRes.isSuccessful) {
+                            throw GeminiHttpException(retryRes.code, extractApiErrorMessage(retryRaw, retryRes.code))
+                        }
+                        extractGeneratedText(retryRaw)
+                    }
+                }
                 val errorMessage = extractApiErrorMessage(rawResponse, response.code)
                 throw GeminiHttpException(response.code, errorMessage)
             }
@@ -300,10 +405,10 @@ class AssistantAiRepository(
         return false
     }
 
-    private suspend fun runWithFallback(contents: List<ChatTurn>): String {
+    private suspend fun runWithFallback(contents: List<ChatTurn>, systemPrompt: String): String {
         try {
             return withTimeout(PRIMARY_TIMEOUT_MS) {
-                callGenerateContent(PRIMARY_MODEL, contents)
+                callGenerateContent(PRIMARY_MODEL, contents, systemPrompt)
             }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
@@ -315,108 +420,156 @@ class AssistantAiRepository(
             Log.w(TAG, "Primary model hit transient error (${e.message}); falling back")
         }
         return withTimeout(FALLBACK_TIMEOUT_MS) {
-            callGenerateContent(FALLBACK_MODEL, contents)
+            callGenerateContent(FALLBACK_MODEL, contents, systemPrompt)
         }
     }
 
     suspend fun routeCommand(
         userText: String,
         language: SpeechLanguage,
-        includeNotificationsContext: Boolean
+        includeNotificationsContext: Boolean,
+        batteryPercent: Int? = null,
+        nowTimeLabel: String = "",
+        unreadCount: Int = 0,
+        userName: String = "",
+        sttAlternatives: List<String> = emptyList(),
+        funModeHint: String = "",
+        memoryVaultContext: String = ""
     ): RoutedCommand {
         val nowIso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date())
+        val systemPrompt = buildSystemPrompt(userName, memoryVaultContext)
         val promptWithHints = buildString {
             append(userText)
-            append("\n[Current timestamp: $nowIso]")
-            if (!includeNotificationsContext) {
-                append("\n[Preference: notifications are muted.]")
+            if (sttAlternatives.isNotEmpty()) {
+                append("\n[stt_alternatives: ${sttAlternatives.joinToString(" | ")}]")
             }
-            if (language == SpeechLanguage.TAMIL_IN) {
-                append("\n[Voice locale: ta-IN; keep spoken_reply natural friendly Tanglish.]")
+            if (funModeHint.isNotBlank()) {
+                append("\n[fun_mode=$funModeHint]")
+            }
+            append("\n[now=$nowIso")
+            if (nowTimeLabel.isNotBlank()) append(", time=$nowTimeLabel")
+            if (batteryPercent != null) append(", battery=$batteryPercent%")
+            append(", unread_important=$unreadCount]")
+            val modeTag = when (language) {
+                SpeechLanguage.TAMIL_IN -> "ta"
+                SpeechLanguage.TANGLISH -> "tanglish"
+                SpeechLanguage.ENGLISH_IN -> "en"
+            }
+            append(" [mode=$modeTag]")
+            if (!includeNotificationsContext) {
+                append(" [notifs=muted]")
             }
         }
 
         val contents = conversationHistory + ChatTurn(role = "user", text = promptWithHints)
-        val jsonString = runWithFallback(contents)
+        val jsonString = runWithFallback(contents, systemPrompt)
         if (jsonString.isBlank()) {
             throw IllegalStateException("Router returned an empty JSON response.")
         }
 
         val json = JSONObject(jsonString)
-        val routed = parseRoutedCommand(json, nowIso)
+        val routed = parseRoutedCommand(json)
 
         conversationHistory.add(ChatTurn(role = "user", text = userText))
         conversationHistory.add(ChatTurn(role = "model", text = json.toString()))
-        if (conversationHistory.size > 12) {
-            repeat(2) { conversationHistory.removeAt(0) }
+        if (conversationHistory.size > MAX_HISTORY_ENTRIES) {
+            repeat(conversationHistory.size - MAX_HISTORY_ENTRIES) { conversationHistory.removeAt(0) }
         }
 
         return routed
     }
 
-    /**
-     * Second-step recall synthesis: passes matching offline memories back to Gemini so it
-     * formulates a friendly, natural Tanglish spoken reply grounded in saved user facts.
-     */
-    suspend fun formulateMemoryAnswer(
-        userQuestion: String,
-        matches: List<MemoryItem>,
-        language: SpeechLanguage
-    ): RoutedCommand {
-        val memoryJson = JSONArray().apply {
-            matches.forEach { item ->
-                put(
+    private fun parseRoutedCommand(json: JSONObject): RoutedCommand = RoutedCommand(
+        type = json.optString("type", "chat"),
+        action = json.optString("action", "none"),
+        target = json.optString("target", ""),
+        spokenReply = json.optString("spoken_reply", "").trim(),
+        rawJson = json.toString(2),
+        contactName = json.optString("contact_name", "").trim(),
+        message = json.optString("message", "").trim()
+    )
+
+    suspend fun analyzeImage(
+        base64Jpeg: String,
+        question: String,
+        language: SpeechLanguage,
+        userName: String = ""
+    ): String = withContext(Dispatchers.IO) {
+        val apiKey = resolveApiKey()
+        val latinName = userName.trim()
+        val modeInstruction = when (language) {
+            SpeechLanguage.TAMIL_IN -> "Reply in warm, casual spoken Madurai Tamil (பேச்சுத் தமிழ்) like a close friend (\"பங்கு\")."
+            SpeechLanguage.TANGLISH -> "Reply in warm, casual, friendly conversational Tanglish like a close friend (\"pangu\")."
+            SpeechLanguage.ENGLISH_IN -> "Reply in warm, clear, friendly conversational Indian English."
+        }
+        val nameHint = if (latinName.isNotEmpty()) "The user's name is $latinName." else ""
+        val systemText = """
+You are Pangu (பங்கு), a warm, helpful close-friend AI assistant. $nameHint
+$modeInstruction
+Keep your answer concise, natural, and voice-friendly: 2–3 short sentences max so Text-to-Speech reads it smoothly.
+Do NOT use markdown, asterisks, bullet symbols, or emojis.
+""".trimIndent()
+
+        val parts = JSONArray().apply {
+            put(
+                JSONObject().put(
+                    "inline_data",
                     JSONObject().apply {
-                        put("key", item.key)
-                        put("value", item.value)
-                        put("saved_at", item.formattedTime)
+                        put("mime_type", "image/jpeg")
+                        put("data", base64Jpeg)
                     }
                 )
+            )
+            put(
+                JSONObject().put(
+                    "text",
+                    question.trim().ifBlank { "Clearly explain what is in this image." }
+                )
+            )
+        }
+
+        val payload = JSONObject().apply {
+            put(
+                "system_instruction",
+                JSONObject().put(
+                    "parts",
+                    JSONArray().put(JSONObject().put("text", systemText))
+                )
+            )
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().apply {
+                        put("role", "user")
+                        put("parts", parts)
+                    }
+                )
+            )
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("maxOutputTokens", 280)
+                    put("temperature", 0.35)
+                }
+            )
+        }.toString()
+
+        val request = Request.Builder()
+            .url("$GEMINI_API_BASE/$PRIMARY_MODEL:generateContent")
+            .addHeader("x-goog-api-key", apiKey)
+            .addHeader("Content-Type", "application/json")
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        withTimeout(FALLBACK_TIMEOUT_MS) {
+            httpClient.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw GeminiHttpException(response.code, extractApiErrorMessage(raw, response.code))
+                }
+                extractGeneratedText(raw)
             }
         }
-
-        val synthesisPrompt = buildString {
-            append("The user asked: \"$userQuestion\"\n")
-            append("Here are their locally saved personal memories (JSON): $memoryJson\n")
-            append("Respond strictly with the router JSON schema keeping type=\"action\", action=\"recall_memory\", ")
-            append("filling memory_key and memory_value from the best matching memory (or empty if none match), ")
-            append("and putting a short, friendly natural Tanglish answer in spoken_reply. ")
-            append("If no saved memory answers the question, politely say you don't have that saved yet.")
-            if (language == SpeechLanguage.TAMIL_IN) {
-                append(" [Voice locale: ta-IN; keep spoken_reply natural friendly Tanglish.]")
-            }
-        }
-
-        val jsonString = runWithFallback(listOf(ChatTurn(role = "user", text = synthesisPrompt)))
-        if (jsonString.isBlank()) {
-            throw IllegalStateException("Memory recall returned an empty response.")
-        }
-
-        val json = JSONObject(jsonString)
-        return parseRoutedCommand(json, "")
-    }
-
-    private fun parseRoutedCommand(json: JSONObject, fallbackTimestamp: String): RoutedCommand {
-        val action = json.optString("action", "none")
-        val memoryKey = json.optString("memory_key", "").trim()
-        val memoryValue = json.optString("memory_value", "").trim()
-        val timestamp = json.optString("timestamp", "").trim()
-            .ifBlank { if (action == "save_memory") fallbackTimestamp else "" }
-
-        if (action == "save_memory" && timestamp.isNotBlank()) {
-            json.put("timestamp", timestamp)
-        }
-
-        return RoutedCommand(
-            type = json.optString("type", "chat"),
-            action = action,
-            target = json.optString("target", ""),
-            spokenReply = json.optString("spoken_reply", "").trim(),
-            rawJson = json.toString(2),
-            memoryKey = memoryKey,
-            memoryValue = memoryValue,
-            timestamp = timestamp
-        )
     }
 
     fun clearHistory() {

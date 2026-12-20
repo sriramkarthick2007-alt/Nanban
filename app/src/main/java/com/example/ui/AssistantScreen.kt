@@ -6,11 +6,16 @@ import android.content.pm.PackageManager
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -41,11 +46,18 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -67,12 +79,20 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.SpeechLanguage
 import com.example.ui.components.AuroraMercuryRing
 import com.example.ui.components.DebugRouterPill
 import com.example.ui.components.GlassPillMicBar
 import com.example.ui.components.OrbMode
 import com.example.ui.components.SettingsModalSheet
+import android.os.Build
 import com.example.ui.components.TranscriptSheet
+import com.example.ui.components.VaultNotesFullScreen
+import com.example.ui.components.VaultScreenType
+import com.example.ui.components.VisionPreviewCard
+import com.example.ui.components.WelcomeSetupDialog
+import com.example.ui.theme.ObsidianGlass
+import com.example.ui.theme.ObsidianGlassBorder
 import com.example.ui.theme.AmberChampagne
 import com.example.ui.theme.AmberRadiance
 import com.example.ui.theme.MercuryPearl
@@ -99,6 +119,85 @@ fun AssistantScreen(
             viewModel.onMicPillTapped(hasAudioPermission = true)
         } else {
             viewModel.onPermissionDenied()
+        }
+    }
+
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onContactsPermissionResult(granted)
+    }
+
+    val callPhonePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onCallPhonePermissionResult(granted)
+    }
+
+    val announceCallsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val phoneGranted = results[Manifest.permission.READ_PHONE_STATE] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+        if (phoneGranted) {
+            viewModel.setAnnounceIncomingCalls(true)
+        }
+    }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    val takePicturePreviewLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicturePreview()
+    ) { bitmap ->
+        if (bitmap != null) {
+            viewModel.onImageBitmapCaptured(bitmap)
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            takePicturePreviewLauncher.launch(null)
+        } else {
+            viewModel.onCameraPermissionDenied()
+        }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onImageUriSelected(uri)
+        }
+    }
+
+    val onCameraButtonTapped = {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            takePicturePreviewLauncher.launch(null)
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    LaunchedEffect(state.permissionRequestNonce) {
+        val pendingType = state.pendingPermissionType ?: return@LaunchedEffect
+        viewModel.onPermissionPromptLaunched()
+        when (pendingType) {
+            CommsPermissionType.READ_CONTACTS ->
+                contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+            CommsPermissionType.CALL_PHONE ->
+                callPhonePermissionLauncher.launch(Manifest.permission.CALL_PHONE)
+            CommsPermissionType.POST_NOTIFICATIONS ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
         }
     }
 
@@ -168,28 +267,79 @@ fun AssistantScreen(
                     modifier = Modifier.padding(start = 4.dp)
                 )
 
-                val cdSettings = stringResource(R.string.cd_settings_dot)
-                IconButton(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.openSettings()
-                    },
-                    modifier = Modifier
-                        .semantics { contentDescription = cdSettings }
-                        .testTag("settings_corner_dot")
-                ) {
-                    Box(
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val liveOn = state.preferences.liveConversationMode
+                    val livePulse = rememberInfiniteTransition(label = "live_badge_pulse")
+                        .animateFloat(
+                            initialValue = 0.45f,
+                            targetValue = 1.0f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(900),
+                                repeatMode = RepeatMode.Reverse
+                            ),
+                            label = "live_dot_alpha"
+                        ).value
+                    val cdLiveToggle = stringResource(R.string.cd_live_mode_toggle)
+                    Row(
                         modifier = Modifier
-                            .size(6.dp)
+                            .heightIn(min = 48.dp)
                             .clip(CircleShape)
-                            .background(
-                                if (state.preferences.privacyModeEarphonesOnly) {
-                                    AmberRadiance
-                                } else {
-                                    MercuryPearl.copy(alpha = 0.55f)
-                                }
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = ripple(bounded = true, color = AmberRadiance.copy(alpha = 0.22f))
+                            ) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.setLiveConversationMode(!liveOn)
+                            }
+                            .semantics { contentDescription = cdLiveToggle }
+                            .padding(horizontal = 10.dp)
+                            .testTag("header_live_mode_toggle"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (liveOn) AmberRadiance.copy(alpha = livePulse)
+                                    else MercuryPearl.copy(alpha = 0.28f)
+                                )
+                        )
+                        Text(
+                            text = stringResource(R.string.live_badge_label),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                letterSpacing = 1.4.sp,
+                                fontWeight = if (liveOn) FontWeight.Medium else FontWeight.Normal,
+                                color = if (liveOn) AmberChampagne else TextWhisper.copy(alpha = 0.52f)
                             )
-                    )
+                        )
+                    }
+
+                    val cdSettings = stringResource(R.string.cd_settings_dot)
+                    IconButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.openSettings()
+                        },
+                        modifier = Modifier
+                            .semantics { contentDescription = cdSettings }
+                            .testTag("settings_corner_dot")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (state.preferences.privacyModeEarphonesOnly) {
+                                        AmberRadiance
+                                    } else {
+                                        MercuryPearl.copy(alpha = 0.55f)
+                                    }
+                                )
+                        )
+                    }
                 }
             }
 
@@ -240,11 +390,26 @@ fun AssistantScreen(
                                 .size(animatedOrbSize)
                                 .aspectRatio(1f)
                                 .semantics { contentDescription = cdAuroraOrb }
-                                .pointerInput(Unit) {
+                                .pointerInput(state.orbMode) {
                                     detectTapGestures(
                                         onTap = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            viewModel.playMorningBriefing()
+                                            if (state.orbMode == OrbMode.SPEAKING || state.orbMode == OrbMode.THINKING) {
+                                                // Barge-in: immediately interrupt TTS and start listening!
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                val granted = ContextCompat.checkSelfPermission(
+                                                    context,
+                                                    Manifest.permission.RECORD_AUDIO
+                                                ) == PackageManager.PERMISSION_GRANTED
+                                                if (granted) {
+                                                    viewModel.bargeInAndListen(hasAudioPermission = true)
+                                                } else {
+                                                    viewModel.onMicPillTapped(hasAudioPermission = false)
+                                                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                }
+                                            } else {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                viewModel.playMorningBriefing()
+                                            }
                                         },
                                         onDoubleTap = {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -368,7 +533,14 @@ fun AssistantScreen(
                         OrbMode.LISTENING -> stringResource(R.string.status_state_listening)
                         OrbMode.THINKING -> stringResource(R.string.status_state_thinking)
                         OrbMode.SPEAKING -> stringResource(R.string.status_state_speaking)
-                        OrbMode.IDLE, OrbMode.ERROR -> stringResource(R.string.greeting_title)
+                        OrbMode.IDLE, OrbMode.ERROR -> {
+                            val cleanName = state.preferences.userName.trim()
+                            if (cleanName.isNotEmpty()) {
+                                stringResource(R.string.greeting_title_named, cleanName)
+                            } else {
+                                stringResource(R.string.greeting_title)
+                            }
+                        }
                     }
 
                     AnimatedContent(
@@ -376,22 +548,54 @@ fun AssistantScreen(
                         transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
                         label = "greeting_heading"
                     ) { heading ->
-                        Text(
-                            text = heading,
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Normal,
-                                letterSpacing = 0.4.sp,
-                                color = if (state.orbMode == OrbMode.LISTENING || state.orbMode == OrbMode.SPEAKING) {
-                                    AmberChampagne
-                                } else {
-                                    TextPrimary.copy(alpha = 0.92f)
-                                }
-                            ),
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            modifier = Modifier.testTag("greeting_title")
-                        )
+                        val isActiveMode = state.orbMode == OrbMode.LISTENING ||
+                            state.orbMode == OrbMode.THINKING ||
+                            state.orbMode == OrbMode.SPEAKING
+                        val dotPulse = rememberInfiniteTransition(label = "mode_dot_pulse")
+                            .animateFloat(
+                                initialValue = 0.35f,
+                                targetValue = 1.0f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(if (state.orbMode == OrbMode.THINKING) 550 else 750),
+                                    repeatMode = RepeatMode.Reverse
+                                ),
+                                label = "mode_dot_alpha"
+                            ).value
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            if (isActiveMode) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when (state.orbMode) {
+                                                OrbMode.LISTENING -> AmberRadiance.copy(alpha = dotPulse)
+                                                OrbMode.SPEAKING -> AmberChampagne.copy(alpha = dotPulse)
+                                                else -> MercuryPearl.copy(alpha = dotPulse)
+                                            }
+                                        )
+                                )
+                            }
+                            Text(
+                                text = heading,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    letterSpacing = 0.4.sp,
+                                    color = if (state.orbMode == OrbMode.LISTENING || state.orbMode == OrbMode.SPEAKING) {
+                                        AmberChampagne
+                                    } else {
+                                        TextPrimary.copy(alpha = 0.92f)
+                                    }
+                                ),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                modifier = Modifier.testTag("greeting_title")
+                            )
+                        }
                     }
 
                     val whisperLine = when {
@@ -456,15 +660,143 @@ fun AssistantScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Very bottom edge: single delicate glowing frosted-glass pill microphone bar
-            GlassPillMicBar(
-                mode = state.orbMode,
-                languageTag = state.preferences.speechLanguage.label,
-                audioLevel = state.audioLevel,
-                onClick = requestMicAndListen
-            )
+            // Attached photo preview card with Explain / Read Text / Translate to Tamil chips
+            AnimatedVisibility(
+                visible = state.attachedImageBitmap != null,
+                enter = fadeIn(tween(200)) + slideInVertically { it / 3 },
+                exit = fadeOut(tween(160)) + slideOutVertically { it / 3 }
+            ) {
+                state.attachedImageBitmap?.let { bmp ->
+                    VisionPreviewCard(
+                        bitmap = bmp,
+                        isBusy = state.isAnalyzingImage || state.orbMode == OrbMode.THINKING,
+                        onQuickAction = viewModel::analyzeAttachedImage,
+                        onRemove = viewModel::clearAttachedImage,
+                        modifier = Modifier.padding(bottom = 10.dp)
+                    )
+                }
+            }
 
-            Spacer(modifier = Modifier.height(22.dp))
+            // Very bottom edge: Camera icon + glowing frosted-glass mic pill + zero-permission Photo Picker icon
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 460.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val cdCamera = stringResource(R.string.cd_vision_camera)
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(ObsidianGlass)
+                        .border(0.75.dp, ObsidianGlassBorder.copy(alpha = 0.55f), CircleShape)
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCameraButtonTapped()
+                        }
+                        .semantics { contentDescription = cdCamera }
+                        .testTag("vision_camera_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PhotoCamera,
+                        contentDescription = null,
+                        tint = MercuryPearl.copy(alpha = 0.85f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    GlassPillMicBar(
+                        mode = state.orbMode,
+                        languageTag = "",
+                        audioLevel = state.audioLevel,
+                        onClick = requestMicAndListen
+                    )
+                }
+
+                val cdGallery = stringResource(R.string.cd_vision_gallery)
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(ObsidianGlass)
+                        .border(0.75.dp, ObsidianGlassBorder.copy(alpha = 0.55f), CircleShape)
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                        .semantics { contentDescription = cdGallery }
+                        .testTag("vision_gallery_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PhotoLibrary,
+                        contentDescription = null,
+                        tint = MercuryPearl.copy(alpha = 0.85f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            // Whisper-minimal 3-way language toggle (EN / TA / Tanglish) with 48.dp touch targets
+            val cdLanguageToggle = stringResource(R.string.cd_language_toggle)
+            Row(
+                modifier = Modifier
+                    .padding(top = 4.dp)
+                    .semantics { contentDescription = cdLanguageToggle }
+                    .testTag("main_language_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                SpeechLanguage.entries.forEachIndexed { index, lang ->
+                    val selected = state.preferences.speechLanguage == lang
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = ripple(bounded = true, color = AmberRadiance.copy(alpha = 0.22f))
+                            ) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.setSpeechLanguage(lang)
+                            }
+                            .padding(horizontal = 12.dp)
+                            .testTag("main_lang_${lang.name.lowercase()}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = lang.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                letterSpacing = 0.9.sp,
+                                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                color = if (selected) AmberChampagne else TextWhisper.copy(alpha = 0.65f)
+                            ),
+                            maxLines = 1
+                        )
+                    }
+                    if (index < SpeechLanguage.entries.lastIndex) {
+                        Text(
+                            text = "•",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                color = TextWhisper.copy(alpha = 0.35f)
+                            )
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
         }
 
         if (state.showSettings) {
@@ -473,7 +805,6 @@ fun AssistantScreen(
                 earphonesConnected = state.earphonesConnected,
                 notificationAccessGranted = state.notificationAccessGranted,
                 wakeServiceRunning = state.wakeServiceRunning,
-                savedMemories = state.savedMemories,
                 userApiKeyMasked = state.userApiKeyMasked,
                 hasBuildConfigApiKey = state.hasBuildConfigApiKey,
                 apiKeyFeedback = state.apiKeyFeedback,
@@ -482,11 +813,54 @@ fun AssistantScreen(
                 onAutoGreetChanged = viewModel::setAutoGreet,
                 onReadNotificationsChanged = viewModel::setReadNotificationsAloud,
                 onPrivacyModeChanged = viewModel::setPrivacyMode,
+                onLiveModeChanged = viewModel::setLiveConversationMode,
+                onBatteryAlertsChanged = viewModel::setBatteryAlertsEnabled,
+                onAnnounceCallsChanged = { enabled ->
+                    if (!enabled) {
+                        viewModel.setAnnounceIncomingCalls(false)
+                    } else {
+                        val hasPhone = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.READ_PHONE_STATE
+                        ) == PackageManager.PERMISSION_GRANTED
+                        val hasContacts = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.READ_CONTACTS
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (hasPhone && hasContacts) {
+                            viewModel.setAnnounceIncomingCalls(true)
+                        } else {
+                            val needed = buildList {
+                                if (!hasPhone) add(Manifest.permission.READ_PHONE_STATE)
+                                if (!hasContacts) add(Manifest.permission.READ_CONTACTS)
+                            }
+                            announceCallsPermissionLauncher.launch(needed.toTypedArray())
+                        }
+                    }
+                },
+                onUserNameSaved = viewModel::setUserName,
                 onWakeWordChanged = { enabled ->
                     if (enabled) onRequestStartWakeService() else onStopWakeService()
                 },
-                onDeleteMemory = viewModel::deleteMemory,
                 onLanguageSelected = viewModel::setSpeechLanguage,
+                onVoiceStyleSelected = viewModel::setVoiceStyle,
+                onGeminiVoiceSelected = viewModel::setGeminiVoice,
+                onSpeechRateChanged = viewModel::setSpeechRate,
+                onSpeechPitchChanged = viewModel::setSpeechPitch,
+                wizBulbIp = state.wizBulbIp,
+                wizFeedback = state.wizFeedback,
+                onSaveWizIp = viewModel::saveWizBulbIp,
+                onTestWizLight = viewModel::testWizLight,
+                isAmbientRainPlaying = state.isAmbientRainPlaying,
+                sleepTimerMinutes = state.sleepTimerMinutes,
+                onToggleAmbientRain = viewModel::toggleAmbientRain,
+                onSleepTimerSelected = viewModel::setSleepTimerMinutes,
+                memoryCount = state.memoryItems.size,
+                notesCount = state.quickNotes.size,
+                activeReminders = state.activeReminders,
+                onOpenMemoryVault = viewModel::openMemoryVault,
+                onOpenQuickNotes = viewModel::openQuickNotes,
+                onCancelReminder = viewModel::cancelReminder,
                 onOpenNotificationAccess = {
                     val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -498,6 +872,35 @@ fun AssistantScreen(
                 },
                 onPlayBriefing = viewModel::playMorningBriefing,
                 onDismiss = viewModel::closeSettings
+            )
+        }
+
+        state.activeVaultScreen?.let { screenType ->
+            when (screenType) {
+                VaultScreenType.MEMORY_VAULT -> VaultNotesFullScreen(
+                    type = VaultScreenType.MEMORY_VAULT,
+                    entries = state.memoryItems,
+                    onAdd = viewModel::addMemory,
+                    onEdit = viewModel::updateMemory,
+                    onDelete = viewModel::deleteMemory,
+                    onClose = viewModel::closeVaultScreen
+                )
+                VaultScreenType.QUICK_NOTES -> VaultNotesFullScreen(
+                    type = VaultScreenType.QUICK_NOTES,
+                    entries = state.quickNotes,
+                    onAdd = viewModel::addQuickNote,
+                    onEdit = viewModel::updateQuickNote,
+                    onDelete = viewModel::deleteQuickNote,
+                    onClose = viewModel::closeVaultScreen
+                )
+            }
+        }
+
+        if (state.showWelcomeDialog) {
+            WelcomeSetupDialog(
+                initialName = state.preferences.userName,
+                errorMessage = state.welcomeErrorMessage,
+                onSaveAndStart = viewModel::completeWelcomeSetup
             )
         }
     }

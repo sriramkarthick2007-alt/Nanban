@@ -1,15 +1,19 @@
 package com.example.voice
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import android.webkit.JavascriptInterface
+import androidx.core.content.ContextCompat
 import com.example.data.RoutedCommand
 import org.json.JSONObject
 
@@ -78,8 +82,70 @@ class ActionExecutor(
                 onReadNotifications()
                 "Action executed: read_notifications"
             }
+            "missed_calls", "call", "whatsapp", "sms" -> null
             else -> "Action ignored: ${command.action}"
         }
+    }
+
+    /**
+     * Places a call directly with ACTION_CALL when CALL_PHONE is granted,
+     * otherwise safely falls back to opening the dialer with ACTION_DIAL.
+     */
+    fun placePhoneCall(phoneNumber: String, displayName: String = ""): String {
+        val cleanNumber = phoneNumber.trim()
+        if (cleanNumber.isEmpty()) return "Action skipped: call (empty number)"
+        val hasCallPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CALL_PHONE
+        ) == PackageManager.PERMISSION_GRANTED
+        val action = if (hasCallPermission) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        val labelName = displayName.ifBlank { cleanNumber }
+        val mode = if (hasCallPermission) "direct call" else "dialer"
+        return launchIntentSafely(
+            intent = Intent(action, Uri.parse("tel:${Uri.encode(cleanNumber)}")),
+            label = "call ($mode) → $labelName"
+        )
+    }
+
+    /**
+     * Opens a pre-filled WhatsApp chat using the standard api.whatsapp.com deep link.
+     */
+    fun openWhatsAppChat(phoneNumber: String, message: String, displayName: String = ""): String {
+        val normalized = ContactLookup.normalizePhoneForWhatsApp(phoneNumber)
+        if (normalized.isEmpty()) return "Action skipped: whatsapp (empty number)"
+        val encodedText = Uri.encode(message.trim())
+        val uri = Uri.parse("https://api.whatsapp.com/send?phone=$normalized&text=$encodedText")
+        val labelName = displayName.ifBlank { normalized }
+
+        val targetedIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            setPackage("com.whatsapp")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(targetedIntent)
+            "Action executed: whatsapp → $labelName"
+        } catch (_: Exception) {
+            launchIntentSafely(
+                intent = Intent(Intent.ACTION_VIEW, uri),
+                label = "whatsapp (fallback) → $labelName"
+            )
+        }
+    }
+
+    /**
+     * Opens the default SMS composer with recipient and pre-filled message body.
+     */
+    fun openSmsComposer(phoneNumber: String, message: String, displayName: String = ""): String {
+        val cleanNumber = phoneNumber.trim()
+        if (cleanNumber.isEmpty()) return "Action skipped: sms (empty number)"
+        val labelName = displayName.ifBlank { cleanNumber }
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(cleanNumber)}")).apply {
+            putExtra("sms_body", message.trim())
+        }
+        return launchIntentSafely(
+            intent = intent,
+            label = "sms → $labelName"
+        )
     }
 
     private fun openApp(target: String): String {
@@ -113,6 +179,52 @@ class ActionExecutor(
             intent = launchIntent,
             label = "open_app → $target"
         )
+    }
+
+    fun setAlarmWithLabel(hour: Int, minute: Int, label: String = "Pangu Alarm"): String {
+        if (hour !in 0..23 || minute !in 0..59) {
+            return "Action parsed: set_alarm (invalid HH:mm)"
+        }
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, hour)
+            putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            putExtra(AlarmClock.EXTRA_MESSAGE, label)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+        }
+        return launchIntentSafely(
+            intent = intent,
+            label = "set_alarm → %02d:%02d (%s)".format(hour, minute, label)
+        )
+    }
+
+    fun setTimer(seconds: Int, label: String = "Pangu Timer"): String {
+        if (seconds <= 0) return "Action skipped: set_timer (invalid duration)"
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            putExtra(AlarmClock.EXTRA_MESSAGE, label)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+        }
+        return launchIntentSafely(
+            intent = intent,
+            label = "set_timer → ${seconds}s"
+        )
+    }
+
+    fun setMediaVolumePercent(percent: Int): Int {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return 0
+        val clamped = percent.coerceIn(0, 100)
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val targetIndex = ((clamped / 100f) * max).toInt().coerceIn(0, max)
+        return try {
+            audioManager.setStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                targetIndex,
+                AudioManager.FLAG_SHOW_UI
+            )
+            clamped
+        } catch (_: Exception) {
+            0
+        }
     }
 
     private fun setAlarm(target: String): String {

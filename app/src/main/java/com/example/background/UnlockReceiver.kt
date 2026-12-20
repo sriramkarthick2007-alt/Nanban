@@ -31,12 +31,18 @@ class UnlockReceiver : BroadcastReceiver() {
         val includeNotifications = NotificationStore.isReadNotificationsEnabled(context)
         val language = NotificationStore.getSpeechLanguage(context)
 
+        val batteryPercent = NotificationStore.readBatteryPercent(context)
+        val nowTimeLabel = NotificationStore.formatCurrentTime()
+        val userName = NotificationStore.getUserName(context)
         val briefing = NotificationStore.buildMorningBriefingText(
             summary = summary,
             language = language,
             includeNotifications = includeNotifications,
             earphonesConnected = earphonesConnected,
-            privacyModeEnabled = privacyMode
+            privacyModeEnabled = privacyMode,
+            batteryPercent = batteryPercent,
+            nowTimeLabel = nowTimeLabel,
+            userName = userName
         )
 
         Log.d(TAG, "Speaking unlock briefing (earphones=$earphonesConnected, privacy=$privacyMode)")

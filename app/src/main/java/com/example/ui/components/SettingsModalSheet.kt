@@ -25,14 +25,23 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.MarkChatUnread
 import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.RingVolume
+import androidx.compose.material.icons.outlined.StickyNote2
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -44,12 +53,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -69,9 +81,11 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.data.MemoryItem
+import com.example.background.LocalReminder
+import com.example.data.GeminiVoice
 import com.example.data.SpeechLanguage
 import com.example.data.VoicePreferences
+import com.example.data.VoiceStyle
 import com.example.ui.theme.AmberChampagne
 import com.example.ui.theme.AmberRadiance
 import com.example.ui.theme.MercuryPearl
@@ -91,7 +105,6 @@ fun SettingsModalSheet(
     earphonesConnected: Boolean,
     notificationAccessGranted: Boolean,
     wakeServiceRunning: Boolean,
-    savedMemories: List<MemoryItem>,
     userApiKeyMasked: String,
     hasBuildConfigApiKey: Boolean,
     apiKeyFeedback: String,
@@ -100,9 +113,30 @@ fun SettingsModalSheet(
     onAutoGreetChanged: (Boolean) -> Unit,
     onReadNotificationsChanged: (Boolean) -> Unit,
     onPrivacyModeChanged: (Boolean) -> Unit,
+    onLiveModeChanged: (Boolean) -> Unit,
+    onBatteryAlertsChanged: (Boolean) -> Unit,
+    onAnnounceCallsChanged: (Boolean) -> Unit,
+    onUserNameSaved: (String) -> Unit,
     onWakeWordChanged: (Boolean) -> Unit,
-    onDeleteMemory: (String) -> Unit,
     onLanguageSelected: (SpeechLanguage) -> Unit,
+    onVoiceStyleSelected: (VoiceStyle) -> Unit,
+    onGeminiVoiceSelected: (GeminiVoice) -> Unit,
+    onSpeechRateChanged: (Float) -> Unit,
+    onSpeechPitchChanged: (Float) -> Unit,
+    wizBulbIp: String,
+    wizFeedback: String,
+    onSaveWizIp: (String) -> Unit,
+    onTestWizLight: () -> Unit,
+    isAmbientRainPlaying: Boolean,
+    sleepTimerMinutes: Int,
+    onToggleAmbientRain: () -> Unit,
+    onSleepTimerSelected: (Int) -> Unit,
+    memoryCount: Int,
+    notesCount: Int,
+    activeReminders: List<LocalReminder>,
+    onOpenMemoryVault: () -> Unit,
+    onOpenQuickNotes: () -> Unit,
+    onCancelReminder: (Int) -> Unit,
     onOpenNotificationAccess: () -> Unit,
     onPlayBriefing: () -> Unit,
     onDismiss: () -> Unit
@@ -111,6 +145,11 @@ fun SettingsModalSheet(
     val keyboardController = LocalSoftwareKeyboardController.current
     var apiKeyDraft by remember { mutableStateOf("") }
     var apiKeyVisible by remember { mutableStateOf(false) }
+    var userNameDraft by remember(preferences.userName) { mutableStateOf(preferences.userName) }
+    var userNameSavedFeedback by remember { mutableStateOf(false) }
+    var wizIpDraft by remember(wizBulbIp) { mutableStateOf(wizBulbIp) }
+    var rateDraft by remember(preferences.speechRate) { mutableFloatStateOf(preferences.speechRate) }
+    var pitchDraft by remember(preferences.speechPitch) { mutableFloatStateOf(preferences.speechPitch) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -216,6 +255,51 @@ fun SettingsModalSheet(
                 checked = preferences.privacyModeEarphonesOnly,
                 onCheckedChange = onPrivacyModeChanged,
                 testTag = "toggle_privacy_mode"
+            )
+
+            HorizontalDivider(
+                color = Color.White.copy(alpha = 0.06f),
+                thickness = 0.75.dp,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+
+            SettingsToggleRow(
+                icon = Icons.Outlined.GraphicEq,
+                title = stringResource(R.string.setting_live_mode_title),
+                description = stringResource(R.string.setting_live_mode_desc),
+                checked = preferences.liveConversationMode,
+                onCheckedChange = onLiveModeChanged,
+                testTag = "toggle_live_mode"
+            )
+
+            HorizontalDivider(
+                color = Color.White.copy(alpha = 0.06f),
+                thickness = 0.75.dp,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+
+            SettingsToggleRow(
+                icon = Icons.Outlined.BatteryChargingFull,
+                title = stringResource(R.string.setting_battery_alerts_title),
+                description = stringResource(R.string.setting_battery_alerts_desc),
+                checked = preferences.batteryAlertsEnabled,
+                onCheckedChange = onBatteryAlertsChanged,
+                testTag = "toggle_battery_alerts"
+            )
+
+            HorizontalDivider(
+                color = Color.White.copy(alpha = 0.06f),
+                thickness = 0.75.dp,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+
+            SettingsToggleRow(
+                icon = Icons.Outlined.RingVolume,
+                title = stringResource(R.string.setting_announce_calls_title),
+                description = stringResource(R.string.setting_announce_calls_desc),
+                checked = preferences.announceIncomingCalls,
+                onCheckedChange = onAnnounceCallsChanged,
+                testTag = "toggle_announce_calls"
             )
 
             HorizontalDivider(
@@ -331,6 +415,14 @@ fun SettingsModalSheet(
                         .testTag("lang_en_chip")
                 )
                 LanguageSegmentChip(
+                    label = stringResource(R.string.lang_tanglish),
+                    selected = preferences.speechLanguage == SpeechLanguage.TANGLISH,
+                    onClick = { onLanguageSelected(SpeechLanguage.TANGLISH) },
+                    modifier = Modifier
+                        .weight(1.15f)
+                        .testTag("lang_tanglish_chip")
+                )
+                LanguageSegmentChip(
                     label = stringResource(R.string.lang_tamil),
                     selected = preferences.speechLanguage == SpeechLanguage.TAMIL_IN,
                     onClick = { onLanguageSelected(SpeechLanguage.TAMIL_IN) },
@@ -339,6 +431,225 @@ fun SettingsModalSheet(
                         .testTag("lang_ta_chip")
                 )
             }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            // Voice Style selector (Device TTS vs Gemini Live Voice)
+            Text(
+                text = stringResource(R.string.setting_voice_style_title).uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    letterSpacing = 1.4.sp,
+                    color = TextWhisper
+                ),
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(50))
+                    .background(ObsidianGlass)
+                    .border(0.75.dp, ObsidianGlassBorder.copy(alpha = 0.5f), RoundedCornerShape(50))
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                LanguageSegmentChip(
+                    label = stringResource(R.string.voice_style_device_tts),
+                    selected = preferences.voiceStyle == VoiceStyle.DEVICE_TTS,
+                    onClick = { onVoiceStyleSelected(VoiceStyle.DEVICE_TTS) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("voice_style_device_tts")
+                )
+                LanguageSegmentChip(
+                    label = stringResource(R.string.voice_style_gemini_live),
+                    selected = preferences.voiceStyle == VoiceStyle.GEMINI_LIVE,
+                    onClick = { onVoiceStyleSelected(VoiceStyle.GEMINI_LIVE) },
+                    modifier = Modifier
+                        .weight(1.15f)
+                        .testTag("voice_style_gemini_live")
+                )
+            }
+
+            if (preferences.voiceStyle == VoiceStyle.GEMINI_LIVE) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = stringResource(R.string.setting_gemini_voice_title).uppercase(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        letterSpacing = 1.2.sp,
+                        fontSize = 10.sp,
+                        color = TextWhisper.copy(alpha = 0.85f)
+                    ),
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(50))
+                        .background(ObsidianGlass)
+                        .border(0.75.dp, ObsidianGlassBorder.copy(alpha = 0.45f), RoundedCornerShape(50))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    GeminiVoice.entries.forEach { voice ->
+                        LanguageSegmentChip(
+                            label = voice.label,
+                            selected = preferences.geminiVoice == voice,
+                            onClick = { onGeminiVoiceSelected(voice) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("gemini_voice_${voice.voiceName.lowercase()}")
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Device TTS Speed & Pitch tuning (also powers automatic offline/fallback speech)
+            VoiceSliderRow(
+                label = stringResource(R.string.setting_voice_speed_title),
+                valueText = String.format(java.util.Locale.US, "%.2fx", rateDraft),
+                value = rateDraft,
+                valueRange = 0.8f..1.4f,
+                onValueChange = { rateDraft = it },
+                onValueChangeFinished = { onSpeechRateChanged(rateDraft) },
+                testTag = "slider_voice_speed"
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            VoiceSliderRow(
+                label = stringResource(R.string.setting_voice_pitch_title),
+                valueText = String.format(java.util.Locale.US, "%.2fx", pitchDraft),
+                value = pitchDraft,
+                valueRange = 0.8f..1.2f,
+                onValueChange = { pitchDraft = it },
+                onValueChangeFinished = { onSpeechPitchChanged(pitchDraft) },
+                testTag = "slider_voice_pitch"
+            )
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            // Offline Rain / Sleep Sounds controls
+            SleepSoundsSection(
+                isPlaying = isAmbientRainPlaying,
+                timerMinutes = sleepTimerMinutes,
+                onTogglePlay = onToggleAmbientRain,
+                onTimerSelected = onSleepTimerSelected
+            )
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            // Philips WiZ Smart Bulb local UDP control settings
+            WizBulbSection(
+                draft = wizIpDraft,
+                savedIp = wizBulbIp,
+                feedback = wizFeedback,
+                onDraftChanged = { wizIpDraft = it },
+                onSave = {
+                    keyboardController?.hide()
+                    onSaveWizIp(wizIpDraft)
+                },
+                onTestLight = {
+                    keyboardController?.hide()
+                    onTestWizLight()
+                }
+            )
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            // Personal Memory Vault & Offline Quick Notes entry rows
+            VaultMenuRow(
+                icon = Icons.Outlined.Psychology,
+                title = stringResource(R.string.memory_vault_title),
+                description = stringResource(R.string.settings_vault_row_desc, memoryCount),
+                onClick = onOpenMemoryVault,
+                testTag = "settings_open_memory_vault"
+            )
+
+            HorizontalDivider(
+                color = Color.White.copy(alpha = 0.06f),
+                thickness = 0.75.dp,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+
+            VaultMenuRow(
+                icon = Icons.Outlined.StickyNote2,
+                title = stringResource(R.string.quick_notes_title),
+                description = stringResource(R.string.settings_notes_row_desc, notesCount),
+                onClick = onOpenQuickNotes,
+                testTag = "settings_open_quick_notes"
+            )
+
+            if (activeReminders.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = stringResource(R.string.reminders_section_title).uppercase(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        letterSpacing = 1.4.sp,
+                        color = TextWhisper
+                    ),
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                activeReminders.forEach { reminder ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(ObsidianGlass)
+                            .border(0.75.dp, ObsidianGlassBorder.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Alarm,
+                            contentDescription = null,
+                            tint = AmberRadiance,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = reminder.message,
+                                style = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary, fontSize = 13.sp),
+                                maxLines = 1
+                            )
+                            Text(
+                                text = reminder.formattedTime(),
+                                style = MaterialTheme.typography.labelSmall.copy(color = AmberChampagne.copy(alpha = 0.78f), fontSize = 11.sp)
+                            )
+                        }
+                        IconButton(onClick = { onCancelReminder(reminder.id) }) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = stringResource(R.string.action_delete),
+                                tint = TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            // Personalized user name section for warm greetings
+            UserNameSection(
+                draft = userNameDraft,
+                savedName = preferences.userName,
+                showSavedFeedback = userNameSavedFeedback,
+                onDraftChanged = {
+                    userNameDraft = it
+                    userNameSavedFeedback = false
+                },
+                onSave = {
+                    keyboardController?.hide()
+                    onUserNameSaved(userNameDraft.trim())
+                    userNameSavedFeedback = true
+                }
+            )
 
             Spacer(modifier = Modifier.height(22.dp))
 
@@ -367,106 +678,6 @@ fun SettingsModalSheet(
             )
 
             Spacer(modifier = Modifier.height(22.dp))
-
-            // Offline Personal Memory viewer & delete controls
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = stringResource(R.string.memory_section_title).uppercase(),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        letterSpacing = 1.4.sp,
-                        color = TextWhisper
-                    )
-                )
-                if (savedMemories.isNotEmpty()) {
-                    Text(
-                        text = "${savedMemories.size}",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            color = AmberChampagne.copy(alpha = 0.85f)
-                        )
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            if (savedMemories.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.memory_empty_hint),
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        color = TextWhisper
-                    ),
-                    modifier = Modifier.padding(bottom = 16.dp)
-                )
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    savedMemories.take(10).forEach { memory ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(ObsidianGlass)
-                                .border(0.6.dp, ObsidianGlassBorder.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
-                                .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = memory.key.uppercase(),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 10.sp,
-                                            letterSpacing = 0.9.sp,
-                                            color = AmberRadiance.copy(alpha = 0.9f)
-                                        ),
-                                        maxLines = 1
-                                    )
-                                    Text(
-                                        text = memory.formattedTime,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 9.5.sp,
-                                            color = TextWhisper
-                                        ),
-                                        maxLines = 1
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = memory.value,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontSize = 12.5.sp,
-                                        color = TextPrimary.copy(alpha = 0.88f)
-                                    ),
-                                    maxLines = 2
-                                )
-                            }
-                            IconButton(
-                                onClick = { onDeleteMemory(memory.id) },
-                                modifier = Modifier.testTag("delete_memory_${memory.id}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.DeleteOutline,
-                                    contentDescription = stringResource(R.string.cd_delete_memory),
-                                    tint = TextSecondary.copy(alpha = 0.7f),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-            }
 
             Row(
                 modifier = Modifier
@@ -614,6 +825,499 @@ private fun LanguageSegmentChip(
             ),
             maxLines = 1
         )
+    }
+}
+
+@Composable
+private fun VoiceSliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+    testTag: String
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 13.5.sp,
+                    color = TextPrimary.copy(alpha = 0.9f)
+                )
+            )
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 12.sp,
+                    letterSpacing = 0.4.sp,
+                    color = AmberChampagne
+                )
+            )
+        }
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
+            valueRange = valueRange,
+            colors = SliderDefaults.colors(
+                thumbColor = AmberRadiance,
+                activeTrackColor = AmberRadiance,
+                inactiveTrackColor = ObsidianGlassBorder.copy(alpha = 0.45f)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(testTag)
+        )
+    }
+}
+
+@Composable
+private fun SleepSoundsSection(
+    isPlaying: Boolean,
+    timerMinutes: Int,
+    onTogglePlay: () -> Unit,
+    onTimerSelected: (Int) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.WaterDrop,
+                contentDescription = null,
+                tint = if (isPlaying) AmberRadiance else TextWhisper,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = stringResource(R.string.sleep_sounds_section_title).uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    letterSpacing = 1.4.sp,
+                    color = TextWhisper
+                )
+            )
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Text(
+            text = stringResource(R.string.sleep_sounds_subtitle),
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 11.5.sp,
+                color = TextSecondary.copy(alpha = 0.72f)
+            )
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1.3f)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        if (isPlaying) AmberRadiance.copy(alpha = 0.22f) else ObsidianGlass
+                    )
+                    .border(
+                        0.75.dp,
+                        if (isPlaying) AmberRadiance.copy(alpha = 0.6f) else ObsidianGlassBorder.copy(alpha = 0.5f),
+                        RoundedCornerShape(14.dp)
+                    )
+                    .clickable(onClick = onTogglePlay)
+                    .testTag("sleep_rain_toggle_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (isPlaying) {
+                        stringResource(R.string.sleep_sounds_stop)
+                    } else {
+                        stringResource(R.string.sleep_sounds_start)
+                    },
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (isPlaying) AmberChampagne else TextPrimary
+                    )
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(50))
+                .background(ObsidianGlass)
+                .border(0.75.dp, ObsidianGlassBorder.copy(alpha = 0.45f), RoundedCornerShape(50))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            LanguageSegmentChip(
+                label = stringResource(R.string.sleep_timer_15m),
+                selected = timerMinutes == 15,
+                onClick = { onTimerSelected(15) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("sleep_timer_15m")
+            )
+            LanguageSegmentChip(
+                label = stringResource(R.string.sleep_timer_30m),
+                selected = timerMinutes == 30,
+                onClick = { onTimerSelected(30) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("sleep_timer_30m")
+            )
+            LanguageSegmentChip(
+                label = stringResource(R.string.sleep_timer_off),
+                selected = timerMinutes == 0,
+                onClick = { onTimerSelected(0) },
+                modifier = Modifier
+                    .weight(1.1f)
+                    .testTag("sleep_timer_off")
+            )
+        }
+    }
+}
+
+@Composable
+private fun WizBulbSection(
+    draft: String,
+    savedIp: String,
+    feedback: String,
+    onDraftChanged: (String) -> Unit,
+    onSave: () -> Unit,
+    onTestLight: () -> Unit
+) {
+    val hasSavedIp = savedIp.isNotBlank()
+    val hasChanges = draft.trim() != savedIp.trim()
+    val statusText = when {
+        feedback.isNotBlank() -> feedback
+        hasSavedIp -> stringResource(R.string.wiz_status_saved, savedIp)
+        else -> stringResource(R.string.wiz_status_unset)
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Lightbulb,
+                contentDescription = null,
+                tint = if (hasSavedIp) AmberRadiance else TextWhisper,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = stringResource(R.string.wiz_section_title).uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    letterSpacing = 1.4.sp,
+                    color = TextWhisper
+                )
+            )
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Text(
+            text = statusText,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 11.5.sp,
+                color = if (hasSavedIp || feedback.isNotBlank()) {
+                    AmberChampagne.copy(alpha = 0.85f)
+                } else {
+                    TextSecondary.copy(alpha = 0.72f)
+                }
+            ),
+            modifier = Modifier.testTag("wiz_status_text")
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = onDraftChanged,
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.wiz_ip_placeholder),
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.sp,
+                            color = TextWhisper
+                        )
+                    )
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(onDone = { onSave() }),
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = AmberRadiance.copy(alpha = 0.75f),
+                    unfocusedBorderColor = ObsidianGlassBorder.copy(alpha = 0.6f),
+                    focusedContainerColor = ObsidianGlass,
+                    unfocusedContainerColor = ObsidianGlass,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                    cursorColor = AmberRadiance
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("wiz_ip_input")
+            )
+
+            Box(
+                modifier = Modifier
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        if (hasChanges) AmberRadiance.copy(alpha = 0.22f) else ObsidianGlass
+                    )
+                    .border(
+                        0.75.dp,
+                        if (hasChanges) AmberRadiance.copy(alpha = 0.6f) else ObsidianGlassBorder.copy(alpha = 0.4f),
+                        RoundedCornerShape(14.dp)
+                    )
+                    .clickable(enabled = hasChanges, onClick = onSave)
+                    .padding(horizontal = 18.dp)
+                    .testTag("wiz_save_ip_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = stringResource(R.string.wiz_save_action),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (hasChanges) AmberChampagne else TextWhisper
+                    )
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(ObsidianElevated)
+                .border(0.75.dp, ObsidianGlassBorder.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                .clickable(onClick = onTestLight)
+                .testTag("wiz_test_light_button"),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = stringResource(R.string.wiz_test_light_action),
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (hasSavedIp) AmberChampagne else TextSecondary
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun VaultMenuRow(
+    icon: ImageVector,
+    title: String,
+    description: String,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(AmberRadiance.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = AmberRadiance,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                color = TextPrimary
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = TextSecondary.copy(alpha = 0.72f)
+                )
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+            contentDescription = null,
+            tint = TextWhisper,
+            modifier = Modifier.size(16.dp)
+        )
+    }
+}
+
+@Composable
+private fun UserNameSection(
+    draft: String,
+    savedName: String,
+    showSavedFeedback: Boolean,
+    onDraftChanged: (String) -> Unit,
+    onSave: () -> Unit
+) {
+    val hasSavedName = savedName.isNotBlank()
+    val statusText = if (hasSavedName) {
+        stringResource(R.string.user_name_status_saved, savedName)
+    } else {
+        stringResource(R.string.user_name_status_unset)
+    }
+    val hasChanges = draft.trim() != savedName.trim()
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.PersonOutline,
+                contentDescription = null,
+                tint = if (hasSavedName) AmberRadiance else TextWhisper,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = stringResource(R.string.user_name_section_title).uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    letterSpacing = 1.4.sp,
+                    color = TextWhisper
+                )
+            )
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Text(
+            text = if (showSavedFeedback) {
+                stringResource(R.string.user_name_saved_feedback)
+            } else {
+                statusText
+            },
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 11.5.sp,
+                color = if (hasSavedName || showSavedFeedback) {
+                    AmberChampagne.copy(alpha = 0.85f)
+                } else {
+                    TextSecondary.copy(alpha = 0.72f)
+                }
+            ),
+            modifier = Modifier.testTag("user_name_status_text")
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = onDraftChanged,
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.user_name_placeholder),
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.sp,
+                            color = TextWhisper
+                        )
+                    )
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Text,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(onDone = { onSave() }),
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = AmberRadiance.copy(alpha = 0.75f),
+                    unfocusedBorderColor = ObsidianGlassBorder.copy(alpha = 0.6f),
+                    focusedContainerColor = ObsidianGlass,
+                    unfocusedContainerColor = ObsidianGlass,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                    cursorColor = AmberRadiance
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("user_name_input")
+            )
+
+            Box(
+                modifier = Modifier
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        if (hasChanges) AmberRadiance.copy(alpha = 0.22f) else ObsidianGlass
+                    )
+                    .border(
+                        0.75.dp,
+                        if (hasChanges) AmberRadiance.copy(alpha = 0.6f) else ObsidianGlassBorder.copy(alpha = 0.4f),
+                        RoundedCornerShape(14.dp)
+                    )
+                    .clickable(enabled = hasChanges, onClick = onSave)
+                    .padding(horizontal = 18.dp)
+                    .testTag("save_user_name_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = stringResource(R.string.user_name_save_action),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (hasChanges) AmberChampagne else TextWhisper
+                    )
+                )
+            }
+        }
     }
 }
 

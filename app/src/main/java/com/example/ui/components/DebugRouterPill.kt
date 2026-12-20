@@ -103,9 +103,8 @@ fun DebugRouterPill(
     }
 
     val samples = listOf(
-        stringResource(R.string.debug_sample_save_key),
-        stringResource(R.string.debug_sample_save_petrol),
-        stringResource(R.string.debug_sample_recall_key),
+        stringResource(R.string.debug_sample_call_amma),
+        stringResource(R.string.debug_sample_missed_calls),
         stringResource(R.string.debug_sample_youtube),
         stringResource(R.string.debug_sample_alarm),
         stringResource(R.string.debug_sample_torch)

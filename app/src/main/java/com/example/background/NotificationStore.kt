@@ -1,9 +1,13 @@
 package com.example.background
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.os.BatteryManager
 import androidx.core.app.NotificationManagerCompat
 import com.example.data.SpeechLanguage
+import com.example.data.resolveDisplayNameForLanguage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,6 +53,10 @@ object NotificationStore {
     private const val KEY_READ_NOTIFICATIONS = "bg_read_notifications"
     private const val KEY_PRIVACY_MODE = "bg_privacy_mode"
     private const val KEY_LANGUAGE = "bg_language"
+    private const val KEY_USER_NAME = "bg_user_name"
+    private const val KEY_ANNOUNCE_CALLS = "bg_announce_incoming_calls"
+    private const val KEY_SPEECH_RATE = "bg_speech_rate"
+    private const val KEY_SPEECH_PITCH = "bg_speech_pitch"
     private const val MAX_STORED_NOTIFICATIONS = 20
 
     private val _summaryFlow = MutableStateFlow(NotificationSummary())
@@ -114,13 +122,21 @@ object NotificationStore {
         autoGreet: Boolean? = null,
         readNotifications: Boolean? = null,
         privacyMode: Boolean? = null,
-        language: SpeechLanguage? = null
+        language: SpeechLanguage? = null,
+        userName: String? = null,
+        announceCalls: Boolean? = null,
+        speechRate: Float? = null,
+        speechPitch: Float? = null
     ) {
         val editor = prefs(context).edit()
         autoGreet?.let { editor.putBoolean(KEY_AUTO_GREET, it) }
         readNotifications?.let { editor.putBoolean(KEY_READ_NOTIFICATIONS, it) }
         privacyMode?.let { editor.putBoolean(KEY_PRIVACY_MODE, it) }
         language?.let { editor.putString(KEY_LANGUAGE, it.bcp47) }
+        userName?.let { editor.putString(KEY_USER_NAME, it.trim()) }
+        announceCalls?.let { editor.putBoolean(KEY_ANNOUNCE_CALLS, it) }
+        speechRate?.let { editor.putFloat(KEY_SPEECH_RATE, it.coerceIn(0.8f, 1.4f)) }
+        speechPitch?.let { editor.putFloat(KEY_SPEECH_PITCH, it.coerceIn(0.8f, 1.2f)) }
         editor.apply()
     }
 
@@ -133,8 +149,20 @@ object NotificationStore {
     fun isPrivacyModeEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_PRIVACY_MODE, false)
 
+    fun isAnnounceCallsEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ANNOUNCE_CALLS, false)
+
+    fun getSpeechRate(context: Context): Float =
+        prefs(context).getFloat(KEY_SPEECH_RATE, 1.05f).coerceIn(0.8f, 1.4f)
+
+    fun getSpeechPitch(context: Context): Float =
+        prefs(context).getFloat(KEY_SPEECH_PITCH, 1.0f).coerceIn(0.8f, 1.2f)
+
+    fun getUserName(context: Context): String =
+        prefs(context).getString(KEY_USER_NAME, "").orEmpty().trim()
+
     fun getSpeechLanguage(context: Context): SpeechLanguage =
-        SpeechLanguage.fromCode(prefs(context).getString(KEY_LANGUAGE, SpeechLanguage.ENGLISH_IN.bcp47))
+        SpeechLanguage.fromCode(prefs(context).getString(KEY_LANGUAGE, SpeechLanguage.TANGLISH.bcp47))
 
     fun shouldTriggerUnlockBriefingNow(context: Context, calendar: Calendar = Calendar.getInstance()): Boolean {
         if (!isAutoGreetEnabled(context)) return false
@@ -154,29 +182,72 @@ object NotificationStore {
     fun getLastGreetedDate(context: Context): String? =
         prefs(context).getString(KEY_LAST_GREETED_DATE, null)
 
+    fun readBatteryPercent(context: Context): Int? {
+        return try {
+            val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+            val prop = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            if (prop != null && prop in 0..100) {
+                prop
+            } else {
+                val sticky = context.applicationContext.registerReceiver(
+                    null,
+                    IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+                )
+                val level = sticky?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                val scale = sticky?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+                if (level >= 0 && scale > 0) ((level * 100f) / scale).toInt().coerceIn(0, 100) else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun formatCurrentTime(date: Date = Date()): String =
+        SimpleDateFormat("h:mm a", Locale.US).format(date)
+
     fun buildMorningBriefingText(
         summary: NotificationSummary,
         language: SpeechLanguage,
         includeNotifications: Boolean,
         earphonesConnected: Boolean,
-        privacyModeEnabled: Boolean
+        privacyModeEnabled: Boolean,
+        batteryPercent: Int? = null,
+        nowTimeLabel: String = formatCurrentTime(),
+        userName: String = ""
     ): String {
         val hasRealNotifications = summary.totalCount > 0
         val allowDetailed = !privacyModeEnabled || earphonesConnected
+        val nameTa = resolveDisplayNameForLanguage(userName, SpeechLanguage.TAMIL_IN)
+        val nameLatin = resolveDisplayNameForLanguage(userName, SpeechLanguage.TANGLISH)
+        val greetTa = if (nameTa.isNotEmpty()) "காலை வணக்கம் $nameTa!" else "காலை வணக்கம்!"
+        val greetTanglish = if (nameLatin.isNotEmpty()) "Kaalai vanakkam $nameLatin!" else "Kaalai vanakkam!"
+        val greetEn = if (nameLatin.isNotEmpty()) "Good morning, $nameLatin!" else "Good morning!"
+        val timeTa = if (nowTimeLabel.isNotBlank()) " இப்போ நேரம் $nowTimeLabel." else ""
+        val timeTanglish = if (nowTimeLabel.isNotBlank()) " Ippo time $nowTimeLabel." else ""
+        val timeEn = if (nowTimeLabel.isNotBlank()) " It's $nowTimeLabel." else ""
+        val batteryTa = batteryPercent?.let { " பேட்டரி $it சதவீதம் இருக்கு." }.orEmpty()
+        val batteryTanglish = batteryPercent?.let { " Battery $it% irukku." }.orEmpty()
+        val batteryEn = batteryPercent?.let { " Battery is at $it%." }.orEmpty()
 
         if (!includeNotifications) {
-            return if (language == SpeechLanguage.TAMIL_IN) {
-                "காலை வணக்கம்! இன்னைக்கு மதுரையில 32°C வெப்பம் இருக்கும். அமைதியான காலைக்காக notifications mute செய்யப்பட்டுள்ளது."
-            } else {
-                "Good morning! Today's weather in Madurai looks warm at 32°C. Notifications are muted for a quiet start."
+            return when (language) {
+                SpeechLanguage.TAMIL_IN ->
+                    "$greetTa$timeTa$batteryTa அமைதியான காலைக்காக மெசேஜ் அலர்ட் ஆஃப் பண்ணியிருக்கு."
+                SpeechLanguage.TANGLISH ->
+                    "$greetTanglish$timeTanglish$batteryTanglish Peaceful morning-kaga notifications mute panniruken."
+                SpeechLanguage.ENGLISH_IN ->
+                    "$greetEn$timeEn$batteryEn Notifications are muted for a quiet start."
             }
         }
 
         if (!hasRealNotifications) {
-            return if (language == SpeechLanguage.TAMIL_IN) {
-                "காலை வணக்கம்! இன்னைக்கு மதுரையில 32°C வெப்பம் இருக்கும். உங்களுக்கு 2 WhatsApp messages மற்றும் 1 missed call இருக்கு."
-            } else {
-                "Good morning! Today's weather in Madurai looks warm at 32°C. You have 2 WhatsApp messages and 1 missed call."
+            return when (language) {
+                SpeechLanguage.TAMIL_IN ->
+                    "$greetTa$timeTa$batteryTa இன்னைக்கு முக்கியமான மெசேஜ் எதுவும் இல்லை, மதுரையில 32°C வெப்பம் இருக்கும்."
+                SpeechLanguage.TANGLISH ->
+                    "$greetTanglish$timeTanglish$batteryTanglish Ippo pudhusa important message edhuvum illa, Madurai-la 32°C veppama irukum."
+                SpeechLanguage.ENGLISH_IN ->
+                    "$greetEn$timeEn$batteryEn You have no unread important messages, and Madurai is warm at 32°C."
             }
         }
 
@@ -195,19 +266,30 @@ object NotificationStore {
         }
         val summaryLine = parts.joinToString(" and ")
 
-        return if (language == SpeechLanguage.TAMIL_IN) {
-            if (allowDetailed && summary.recent.isNotEmpty()) {
-                val latest = summary.recent.first()
-                "காலை வணக்கம்! மதுரையில 32°C வெப்பம். உங்களுக்கு $summaryLine இருக்கு. Latest: ${latest.appName} - ${latest.title}."
-            } else {
-                "காலை வணக்கம்! மதுரையில 32°C வெப்பம். உங்களுக்கு $summaryLine இருக்கு."
+        return when (language) {
+            SpeechLanguage.TAMIL_IN -> {
+                if (allowDetailed && summary.recent.isNotEmpty()) {
+                    val latest = summary.recent.first()
+                    "$greetTa$timeTa$batteryTa உங்களுக்கு $summaryLine வந்திருக்கு. லேட்டஸ்ட் மெசேஜ்: ${latest.appName} - ${latest.title}."
+                } else {
+                    "$greetTa$timeTa$batteryTa உங்களுக்கு $summaryLine வந்திருக்கு."
+                }
             }
-        } else {
-            if (allowDetailed && summary.recent.isNotEmpty()) {
-                val latest = summary.recent.first()
-                "Good morning! Madurai looks warm at 32°C. You have $summaryLine. Latest from ${latest.title}: ${latest.text}."
-            } else {
-                "Good morning! Madurai looks warm at 32°C. You have $summaryLine."
+            SpeechLanguage.TANGLISH -> {
+                if (allowDetailed && summary.recent.isNotEmpty()) {
+                    val latest = summary.recent.first()
+                    "$greetTanglish$timeTanglish$batteryTanglish Ungalukku $summaryLine vandhirukku. Latest ${latest.appName} message ${latest.title}-kitta irundhu."
+                } else {
+                    "$greetTanglish$timeTanglish$batteryTanglish Ungalukku $summaryLine vandhirukku."
+                }
+            }
+            SpeechLanguage.ENGLISH_IN -> {
+                if (allowDetailed && summary.recent.isNotEmpty()) {
+                    val latest = summary.recent.first()
+                    "$greetEn$timeEn$batteryEn You have $summaryLine. Latest from ${latest.title}: ${latest.text}."
+                } else {
+                    "$greetEn$timeEn$batteryEn You have $summaryLine."
+                }
             }
         }
     }
@@ -234,6 +316,44 @@ object NotificationStore {
                 NotificationCategory.SMS -> if (count == 1) "new SMS message" else "new SMS messages"
             }
             "You have $count $noun"
+        }
+    }
+
+    fun buildMissedCallSummaryText(
+        summary: NotificationSummary,
+        language: SpeechLanguage,
+        earphonesConnected: Boolean,
+        privacyModeEnabled: Boolean
+    ): String {
+        val missed = summary.recent.filter { it.category == NotificationCategory.MISSED_CALL }
+        val count = maxOf(summary.missedCallCount, missed.size)
+        if (count == 0) {
+            return when (language) {
+                SpeechLanguage.TAMIL_IN -> "இப்போ missed call எதுவும் இல்ல!"
+                SpeechLanguage.TANGLISH -> "Ippo missed call edhuvum illa!"
+                SpeechLanguage.ENGLISH_IN -> "You have no missed calls right now."
+            }
+        }
+        val allowDetailed = !privacyModeEnabled || earphonesConnected
+        val callers = missed.map { it.title.trim() }.filter { it.isNotEmpty() }.distinct().take(3)
+        return when (language) {
+            SpeechLanguage.TAMIL_IN -> if (allowDetailed && callers.isNotEmpty()) {
+                "உங்களுக்கு $count missed call வந்திருக்கு: ${callers.joinToString(", ")}."
+            } else {
+                "உங்களுக்கு $count missed call வந்திருக்கு."
+            }
+            SpeechLanguage.TANGLISH -> if (allowDetailed && callers.isNotEmpty()) {
+                "Ungalukku $count missed call vandhirukku: ${callers.joinToString(", ")}."
+            } else {
+                "Ungalukku $count missed call vandhirukku."
+            }
+            SpeechLanguage.ENGLISH_IN -> if (allowDetailed && callers.isNotEmpty()) {
+                val noun = if (count == 1) "missed call" else "missed calls"
+                "You have $count $noun from ${callers.joinToString(", ")}."
+            } else {
+                val noun = if (count == 1) "missed call" else "missed calls"
+                "You have $count $noun."
+            }
         }
     }
 

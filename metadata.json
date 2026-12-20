@@ -1,5 +1,5 @@
 {
-  "name": "Personal AI",
+  "name": "Pangu",
   "description": "Personal voice assistant with glowing voice orb, Tanglish/English morning briefing, live speech recognition, smart voice replies, and privacy preferences.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
