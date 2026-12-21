@@ -24,10 +24,16 @@ import com.example.background.ReminderManager
 import com.example.background.VoiceWakeService
 import com.example.data.ApiKeyStorage
 import com.example.data.AssistantAiRepository
+import com.example.data.DailyHabitSnapshot
+import com.example.data.ExpenseEntry
+import com.example.data.ExpenseHabitCommand
+import com.example.data.ExpenseHabitParser
+import com.example.data.ExpenseHabitStore
 import com.example.data.GeminiVoice
 import com.example.data.MemoryVaultStore
 import com.example.data.MissingApiKeyException
 import com.example.data.PanguBackupManager
+import com.example.data.PanguPersona
 import com.example.data.QuickNotesStore
 import com.example.data.RoutedCommand
 import com.example.data.SpeechLanguage
@@ -38,6 +44,7 @@ import com.example.data.VoicePreferences
 import com.example.data.VoicePreferencesRepository
 import com.example.data.VoiceStyle
 import com.example.data.resolveDisplayNameForLanguage
+import com.example.ui.components.DailyBriefUiData
 import com.example.ui.components.OrbMode
 import com.example.ui.components.TranscriptEntry
 import com.example.ui.components.TranscriptRole
@@ -47,10 +54,13 @@ import android.view.KeyEvent
 import com.example.voice.ActionExecutor
 import com.example.voice.AmbientSoundPlayer
 import com.example.voice.AudioRouteChecker
+import com.example.voice.CompoundCommandParser
+import com.example.voice.CompoundStep
 import com.example.voice.ContactLookup
 import com.example.voice.DEFAULT_SLEEP_TIMER_MINUTES
 import com.example.voice.DailyToolCommand
 import com.example.voice.DailyToolsParser
+import com.example.voice.EceMaduraiUtils
 import com.example.voice.GeminiLiveAudioPlayer
 import com.example.voice.ImageVisionHelper
 import com.example.voice.MediaControlExecutor
@@ -59,6 +69,7 @@ import com.example.voice.MusicFunParser
 import com.example.voice.SpeechRecognitionManager
 import com.example.voice.TextToSpeechManager
 import com.example.voice.VoiceCuePlayer
+import com.example.voice.WeatherController
 import com.example.voice.WiZCommand
 import com.example.voice.WiZCommandParser
 import com.example.voice.WiZController
@@ -132,7 +143,17 @@ data class AssistantUiState(
     val attachedImageBitmap: Bitmap? = null,
     val attachedImageBase64: String? = null,
     val isAnalyzingImage: Boolean = false,
-    val backupFeedback: String = ""
+    val backupFeedback: String = "",
+    val expenses: List<ExpenseEntry> = emptyList(),
+    val todayExpenseTotal: Double = 0.0,
+    val weekExpenseTotal: Double = 0.0,
+    val todayHabits: DailyHabitSnapshot = DailyHabitSnapshot(""),
+    val showExpensesScreen: Boolean = false,
+    val cameraLaunchNonce: Int = 0,
+    val showHistoryModal: Boolean = false,
+    val showDailyBrief: Boolean = false,
+    val dailyBriefData: DailyBriefUiData = DailyBriefUiData(),
+    val speakingEntryId: String? = null
 )
 
 class AssistantViewModel(application: Application) : AndroidViewModel(application) {
@@ -143,6 +164,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     private val reminderManager = ReminderManager(application)
     private val memoryVaultStore = MemoryVaultStore(application)
     private val quickNotesStore = QuickNotesStore(application)
+    private val expenseHabitStore = ExpenseHabitStore(application)
     private val ambientSoundPlayer = AmbientSoundPlayer { playing, timerMinutes ->
         _uiState.update {
             it.copy(
@@ -198,7 +220,8 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             }
             state.copy(
                 orbMode = nextMode,
-                audioLevel = if (speaking) state.audioLevel else 0f
+                audioLevel = if (speaking) state.audioLevel else 0f,
+                speakingEntryId = if (speaking) state.speakingEntryId else null
             )
         }
         if (finishedNaturally) {
@@ -328,6 +351,16 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             text = finalText,
             languageLabel = _uiState.value.preferences.speechLanguage.label
         )
+        if (_uiState.value.attachedImageBase64 != null &&
+            !isConversationStopPhrase(finalText, alternatives) &&
+            !CompoundCommandParser.isDailyBriefTrigger(finalText, alternatives) &&
+            parsePersonaSwitch(finalText, alternatives) == null &&
+            parseLocalTorchTarget(finalText, alternatives) == null &&
+            WiZCommandParser.parse(finalText, alternatives) == null
+        ) {
+            analyzeAttachedImage(finalText)
+            return
+        }
         sendVoiceCommandToAi(finalText, alternatives)
     }
 
@@ -349,7 +382,11 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 wizBulbIp = wizController.loadBulbIp(),
                 activeReminders = reminderManager.getActiveReminders(),
                 memoryItems = memoryVaultStore.loadAll(),
-                quickNotes = quickNotesStore.loadAll()
+                quickNotes = quickNotesStore.loadAll(),
+                expenses = expenseHabitStore.loadExpenses(),
+                todayExpenseTotal = expenseHabitStore.totalToday(),
+                weekExpenseTotal = expenseHabitStore.totalThisWeek(),
+                todayHabits = expenseHabitStore.loadTodayHabits()
             )
         }
 
@@ -456,7 +493,11 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 wizFeedback = "",
                 activeReminders = reminderManager.getActiveReminders(),
                 memoryItems = memoryVaultStore.loadAll(),
-                quickNotes = quickNotesStore.loadAll()
+                quickNotes = quickNotesStore.loadAll(),
+                expenses = expenseHabitStore.loadExpenses(),
+                todayExpenseTotal = expenseHabitStore.totalToday(),
+                weekExpenseTotal = expenseHabitStore.totalThisWeek(),
+                todayHabits = expenseHabitStore.loadTodayHabits()
             )
         }
     }
@@ -631,7 +672,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
                 appendTranscriptEntry(TranscriptRole.ASSISTANT, reply, prefs.speechLanguage.label)
-                shouldAutoResumeListening = false
+                shouldAutoResumeListening = prefs.liveConversationMode
                 speakWithSelectedVoice(reply, prefs)
             } catch (e: MissingApiKeyException) {
                 val msg = app.getString(R.string.error_missing_api_key)
@@ -865,6 +906,10 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             text = text,
             languageLabel = _uiState.value.preferences.speechLanguage.label
         )
+        if (_uiState.value.attachedImageBase64 != null) {
+            analyzeAttachedImage(text)
+            return
+        }
         sendVoiceCommandToAi(text)
     }
 
@@ -1026,7 +1071,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setSpeechRate(rate: Float) {
-        val clamped = rate.coerceIn(0.8f, 1.4f)
+        val clamped = rate.coerceIn(0.8f, 1.3f)
         ttsManager.applyVoiceTuning(clamped, _uiState.value.preferences.speechPitch)
         NotificationStore.syncPreferences(getApplication(), speechRate = clamped)
         _uiState.update { it.copy(preferences = it.preferences.copy(speechRate = clamped)) }
@@ -1039,6 +1084,244 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         NotificationStore.syncPreferences(getApplication(), speechPitch = clamped)
         _uiState.update { it.copy(preferences = it.preferences.copy(speechPitch = clamped)) }
         viewModelScope.launch { prefsRepo.setSpeechPitch(clamped) }
+    }
+
+    fun testTamilVoice() {
+        val app = getApplication<Application>()
+        speechManager.stop()
+        stopAllSpeech()
+        shouldAutoResumeListening = false
+        val sample = app.getString(R.string.test_tamil_voice_sample)
+        _uiState.update { it.copy(assistantText = sample, noticeText = "") }
+        ttsManager.speak(sample, SpeechLanguage.TAMIL_IN)
+    }
+
+    fun setPersona(persona: PanguPersona) {
+        _uiState.update { it.copy(preferences = it.preferences.copy(persona = persona)) }
+        viewModelScope.launch { prefsRepo.setPersona(persona) }
+    }
+
+    fun setWeatherCity(city: String) {
+        val clean = city.trim().ifEmpty { "Madurai" }
+        _uiState.update { it.copy(preferences = it.preferences.copy(weatherCity = clean)) }
+        viewModelScope.launch { prefsRepo.setWeatherCity(clean) }
+    }
+
+    fun openExpensesScreen() {
+        val list = expenseHabitStore.loadExpenses()
+        _uiState.update {
+            it.copy(
+                expenses = list,
+                todayExpenseTotal = expenseHabitStore.totalToday(list),
+                weekExpenseTotal = expenseHabitStore.totalThisWeek(list),
+                todayHabits = expenseHabitStore.loadTodayHabits(),
+                showExpensesScreen = true
+            )
+        }
+    }
+
+    fun closeExpensesScreen() {
+        _uiState.update { it.copy(showExpensesScreen = false) }
+    }
+
+    fun addManualExpense(amount: Double, category: String, note: String) {
+        if (amount <= 0.0) return
+        val updated = expenseHabitStore.addExpense(amount, category, note)
+        _uiState.update {
+            it.copy(
+                expenses = updated,
+                todayExpenseTotal = expenseHabitStore.totalToday(updated),
+                weekExpenseTotal = expenseHabitStore.totalThisWeek(updated)
+            )
+        }
+    }
+
+    fun deleteExpense(id: String) {
+        val updated = expenseHabitStore.deleteExpense(id)
+        _uiState.update {
+            it.copy(
+                expenses = updated,
+                todayExpenseTotal = expenseHabitStore.totalToday(updated),
+                weekExpenseTotal = expenseHabitStore.totalThisWeek(updated)
+            )
+        }
+    }
+
+    fun adjustWater(delta: Int) {
+        val habits = expenseHabitStore.adjustWater(delta)
+        _uiState.update { it.copy(todayHabits = habits) }
+    }
+
+    fun adjustStudyHours(delta: Float) {
+        val habits = expenseHabitStore.adjustStudyHours(delta)
+        _uiState.update { it.copy(todayHabits = habits) }
+    }
+
+    fun requestCameraVisionFromWidget() {
+        _uiState.update { it.copy(cameraLaunchNonce = it.cameraLaunchNonce + 1) }
+    }
+
+    fun openHistoryModal() {
+        _uiState.update { it.copy(showHistoryModal = true, isTranscriptExpanded = true) }
+    }
+
+    fun closeHistoryModal() {
+        _uiState.update { it.copy(showHistoryModal = false, isTranscriptExpanded = false) }
+    }
+
+    fun saveEntryToNote(entry: TranscriptEntry) {
+        val app = getApplication<Application>()
+        val updated = quickNotesStore.add(entry.text.take(400))
+        _uiState.update {
+            it.copy(
+                quickNotes = updated,
+                noticeText = app.getString(R.string.rich_note_saved_toast)
+            )
+        }
+    }
+
+    fun toggleSpeakEntry(entry: TranscriptEntry) {
+        if (_uiState.value.speakingEntryId == entry.id && _uiState.value.orbMode == OrbMode.SPEAKING) {
+            stopAllSpeech()
+            _uiState.update { it.copy(speakingEntryId = null, orbMode = OrbMode.IDLE) }
+            return
+        }
+        speechManager.stop()
+        stopAllSpeech()
+        shouldAutoResumeListening = false
+        _uiState.update { it.copy(speakingEntryId = entry.id, assistantText = entry.text) }
+        speakRespectingPrivacy(entry.text, _uiState.value.preferences)
+    }
+
+    fun triggerDailyBrief(speak: Boolean = true) {
+        val app = getApplication<Application>()
+        val prefs = _uiState.value.preferences
+        val city = prefs.weatherCity.trim().ifEmpty { "Madurai" }
+        val battery = NotificationStore.readBatteryPercent(app)
+        val reminders = reminderManager.getActiveReminders()
+        val notes = quickNotesStore.loadAll()
+        val cleanName = prefs.userName.trim()
+        val greeting = when (prefs.speechLanguage) {
+            SpeechLanguage.TAMIL_IN -> if (cleanName.isNotEmpty()) "வணக்கம் $cleanName!" else "வணக்கம் பங்கு!"
+            SpeechLanguage.TANGLISH -> if (cleanName.isNotEmpty()) "Vanakkam $cleanName!" else "Vanakkam pangu!"
+            SpeechLanguage.ENGLISH_IN -> if (cleanName.isNotEmpty()) "Good morning, $cleanName!" else "Good morning!"
+        }
+        _uiState.update {
+            it.copy(
+                showDailyBrief = true,
+                dailyBriefData = DailyBriefUiData(
+                    greeting = greeting,
+                    city = city,
+                    weatherLine = "",
+                    isWeatherLoading = isInternetAvailable(app),
+                    batteryPercent = battery ?: 100,
+                    activeReminders = reminders,
+                    latestNotes = notes.take(2)
+                )
+            )
+        }
+        viewModelScope.launch {
+            val report = if (isInternetAvailable(app)) WeatherController.fetchWeather(city) else null
+            val weatherLine = report?.let {
+                "${it.city} ${it.temperatureC}°C • Rain ${it.rainChancePercent}%"
+            }.orEmpty()
+            _uiState.update { state ->
+                state.copy(
+                    dailyBriefData = state.dailyBriefData.copy(
+                        weatherLine = weatherLine,
+                        isWeatherLoading = false
+                    )
+                )
+            }
+            if (speak) {
+                val spoken = buildString {
+                    append(greeting).append(" ")
+                    if (report != null) {
+                        append(WeatherController.formatSpokenReport(report, prefs.speechLanguage)).append(" ")
+                    }
+                    append("Battery $battery percent. ")
+                    if (reminders.isNotEmpty()) {
+                        append("You have ${reminders.size} active reminders.")
+                    }
+                }
+                _uiState.update { it.copy(assistantText = spoken) }
+                appendTranscriptEntry(TranscriptRole.BRIEFING, spoken, prefs.speechLanguage.label)
+                shouldAutoResumeListening = prefs.liveConversationMode
+                speakWithSelectedVoice(spoken, prefs)
+            }
+        }
+    }
+
+    fun dismissDailyBrief() {
+        _uiState.update { it.copy(showDailyBrief = false) }
+    }
+
+    fun toggleWizFromBrief() {
+        viewModelScope.launch {
+            val result = wizController.toggleTestLight()
+            val app = getApplication<Application>()
+            val feedback = when (result) {
+                is WiZResult.Success -> app.getString(
+                    R.string.wiz_test_success,
+                    if (result.detail == "ON") "ON" else "OFF"
+                )
+                WiZResult.MissingIp, WiZResult.InvalidIp -> app.getString(R.string.wiz_test_missing_ip)
+                is WiZResult.Failed -> app.getString(R.string.wiz_test_failed, result.reason)
+            }
+            _uiState.update { it.copy(noticeText = feedback, wizFeedback = feedback) }
+        }
+    }
+
+    fun summarizeSharedText(rawText: String) {
+        val clean = rawText.trim()
+        if (clean.isEmpty()) return
+        val app = getApplication<Application>()
+        val prefs = _uiState.value.preferences
+        speechManager.stop()
+        stopAllSpeech()
+        activeReplyJob?.cancel()
+        shouldAutoResumeListening = false
+
+        _uiState.update {
+            it.copy(
+                orbMode = OrbMode.THINKING,
+                liveTranscript = clean.take(120),
+                assistantText = "",
+                errorMessage = "",
+                isMissingApiKeyError = false
+            )
+        }
+        appendTranscriptEntry(TranscriptRole.USER, "Shared: ${clean.take(200)}", prefs.speechLanguage.label)
+
+        activeReplyJob = viewModelScope.launch {
+            if (!isInternetAvailable(app)) {
+                val offlineMsg = formatOfflineFallbackReply(app, prefs.speechLanguage)
+                _uiState.update { it.copy(orbMode = OrbMode.IDLE, assistantText = offlineMsg) }
+                appendTranscriptEntry(TranscriptRole.ASSISTANT, offlineMsg, prefs.speechLanguage.label)
+                speakWithSelectedVoice(offlineMsg, prefs)
+                return@launch
+            }
+            try {
+                val summary = aiRepository.summarizeText(
+                    sharedText = clean,
+                    language = prefs.speechLanguage,
+                    persona = prefs.persona
+                )
+                _uiState.update { it.copy(orbMode = OrbMode.IDLE, assistantText = summary) }
+                appendTranscriptEntry(TranscriptRole.ASSISTANT, summary, prefs.speechLanguage.label)
+                speakWithSelectedVoice(summary, prefs)
+            } catch (e: MissingApiKeyException) {
+                val msg = app.getString(R.string.error_missing_api_key)
+                _uiState.update { it.copy(orbMode = OrbMode.ERROR, errorMessage = msg, isMissingApiKeyError = true) }
+                appendTranscriptEntry(TranscriptRole.LOG, msg, isError = true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = e.localizedMessage ?: "Couldn't summarize shared text."
+                _uiState.update { it.copy(orbMode = OrbMode.ERROR, errorMessage = msg) }
+                appendTranscriptEntry(TranscriptRole.LOG, msg, isError = true)
+            }
+        }
     }
 
     fun setUserName(name: String) {
@@ -1477,6 +1760,206 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     return@launch
                 }
 
+                // -0.5. Voice Persona switching ("Study mode podu", "Mass mode", "Normal mode") before WiZ/Gemini.
+                parsePersonaSwitch(spokenText, sttAlternatives)?.let { targetPersona ->
+                    setPersona(targetPersona)
+                    val reply = formatPersonaSwitchReply(targetPersona, prefs.speechLanguage)
+                    finishLocalActionReply(reply, "Persona switched: ${targetPersona.label}", prefs, isBriefEligible = true)
+                    return@launch
+                }
+
+                // -0.4. Proactive Daily Brief trigger ("daily brief", "good morning", "kaalai vanakkam").
+                if (CompoundCommandParser.isDailyBriefTrigger(spokenText, sttAlternatives)) {
+                    triggerDailyBrief(speak = true)
+                    return@launch
+                }
+
+                // -0.35. Multi-step compound commands executed sequentially (e.g. "light off and timer 10m and note: sleep early").
+                CompoundCommandParser.parseCompoundSteps(spokenText) { clause ->
+                    parseLocalTorchTarget(clause, emptyList())
+                }?.let { steps ->
+                    val doneLabels = mutableListOf<String>()
+                    steps.forEach { step ->
+                        when (step) {
+                            is CompoundStep.WiZ -> {
+                                val res = wizController.execute(step.command)
+                                if (res is WiZResult.Success) {
+                                    doneLabels.add(
+                                        when (step.command) {
+                                            WiZCommand.TurnOn -> "WiZ Light ON"
+                                            WiZCommand.TurnOff -> "WiZ Light OFF"
+                                            else -> "WiZ Light Updated"
+                                        }
+                                    )
+                                }
+                            }
+                            is CompoundStep.Torch -> {
+                                val torchRouted = RoutedCommand("action", "toggle_torch", step.target, "", "", "")
+                                actionExecutor.execute(torchRouted)
+                                doneLabels.add("Torch ${step.target.uppercase(Locale.ROOT)}")
+                            }
+                            is CompoundStep.DailyTool -> when (val cmd = step.command) {
+                                is DailyToolCommand.SetTimer -> {
+                                    actionExecutor.setTimer(cmd.seconds, cmd.label)
+                                    val mins = (cmd.seconds / 60).coerceAtLeast(1)
+                                    doneLabels.add("Timer ${mins}m")
+                                }
+                                is DailyToolCommand.SetAlarm -> {
+                                    actionExecutor.setAlarmWithLabel(cmd.hour, cmd.minute, cmd.label)
+                                    doneLabels.add(String.format(Locale.US, "Alarm %02d:%02d", cmd.hour, cmd.minute))
+                                }
+                                is DailyToolCommand.AddReminder -> {
+                                    reminderManager.scheduleReminder(cmd.message, cmd.delayMinutes)
+                                    _uiState.update { it.copy(activeReminders = reminderManager.getActiveReminders()) }
+                                    doneLabels.add("Reminder Saved")
+                                }
+                                is DailyToolCommand.SetVolumePercent -> {
+                                    val pct = actionExecutor.setMediaVolumePercent(cmd.percent)
+                                    doneLabels.add("Volume $pct%")
+                                }
+                                else -> Unit
+                            }
+                            is CompoundStep.Vault -> when (val cmd = step.command) {
+                                is VaultNotesCommand.SaveNote -> {
+                                    val updated = quickNotesStore.add(cmd.text)
+                                    _uiState.update { it.copy(quickNotes = updated) }
+                                    doneLabels.add("Note Saved")
+                                }
+                                is VaultNotesCommand.SaveMemory -> {
+                                    val updated = memoryVaultStore.add(cmd.fact)
+                                    _uiState.update { it.copy(memoryItems = updated) }
+                                    doneLabels.add("Memory Saved")
+                                }
+                                else -> Unit
+                            }
+                            is CompoundStep.ExpenseHabit -> when (val cmd = step.command) {
+                                is ExpenseHabitCommand.AddExpense -> {
+                                    val updated = expenseHabitStore.addExpense(cmd.amount, cmd.category, cmd.note)
+                                    _uiState.update {
+                                        it.copy(
+                                            expenses = updated,
+                                            todayExpenseTotal = expenseHabitStore.totalToday(updated),
+                                            weekExpenseTotal = expenseHabitStore.totalThisWeek(updated)
+                                        )
+                                    }
+                                    doneLabels.add("Expense ₹${cmd.amount.toInt()}")
+                                }
+                                is ExpenseHabitCommand.AddWater -> {
+                                    val h = expenseHabitStore.adjustWater(cmd.glasses)
+                                    _uiState.update { it.copy(todayHabits = h) }
+                                    doneLabels.add("Water ${h.waterGlasses}gl")
+                                }
+                                is ExpenseHabitCommand.AddStudyHours -> {
+                                    val h = expenseHabitStore.adjustStudyHours(cmd.hours)
+                                    _uiState.update { it.copy(todayHabits = h) }
+                                    doneLabels.add("Study ${h.studyHours}h")
+                                }
+                                else -> Unit
+                            }
+                            is CompoundStep.Music -> when (val cmd = step.command) {
+                                MusicFunCommand.PlayPause -> {
+                                    mediaControlExecutor.dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                                    doneLabels.add("Play/Pause")
+                                }
+                                MusicFunCommand.NextTrack -> {
+                                    mediaControlExecutor.dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+                                    doneLabels.add("Next Track")
+                                }
+                                MusicFunCommand.PreviousTrack -> {
+                                    mediaControlExecutor.dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                                    doneLabels.add("Previous Track")
+                                }
+                                MusicFunCommand.VolumeUp -> {
+                                    val pct = mediaControlExecutor.adjustMediaVolume(up = true)
+                                    doneLabels.add("Volume $pct%")
+                                }
+                                MusicFunCommand.VolumeDown -> {
+                                    val pct = mediaControlExecutor.adjustMediaVolume(up = false)
+                                    doneLabels.add("Volume $pct%")
+                                }
+                                is MusicFunCommand.SearchAndPlay -> {
+                                    mediaControlExecutor.playSongByQuery(cmd.query)
+                                    doneLabels.add("Playing ${cmd.query}")
+                                }
+                                is MusicFunCommand.StartRain -> {
+                                    ambientSoundPlayer.startRain(cmd.timerMinutes ?: _uiState.value.sleepTimerMinutes)
+                                    doneLabels.add("Rain Sounds ON")
+                                }
+                                MusicFunCommand.StopAmbientSound -> {
+                                    ambientSoundPlayer.stop()
+                                    doneLabels.add("Rain Sounds OFF")
+                                }
+                                else -> Unit
+                            }
+                        }
+                    }
+                    if (doneLabels.isNotEmpty()) {
+                        val summaryLine = "Done: " + doneLabels.joinToString(" • ")
+                        appendTranscriptEntry(TranscriptRole.AGENT_STEPS, summaryLine)
+                        val spoken = when (prefs.speechLanguage) {
+                            SpeechLanguage.TAMIL_IN -> "சரி பங்கு! " + doneLabels.joinToString(", ") + " முடிச்சுட்டேன்!"
+                            SpeechLanguage.TANGLISH -> "Done pangu! " + doneLabels.joinToString(", ") + " mudichitten!"
+                            SpeechLanguage.ENGLISH_IN -> "All set! " + doneLabels.joinToString(", ") + "."
+                        }
+                        finishLocalActionReply(spoken, summaryLine, prefs, isBriefEligible = true)
+                        return@launch
+                    }
+                }
+
+                // -0.25. Offline Expenses & Habits Tracker (tea-ku 20 rooba selavu, weekly total, water/study check-in).
+                ExpenseHabitParser.parse(spokenText, sttAlternatives)?.let { expCmd ->
+                    when (expCmd) {
+                        is ExpenseHabitCommand.AddExpense -> {
+                            val updated = expenseHabitStore.addExpense(expCmd.amount, expCmd.category, expCmd.note)
+                            _uiState.update {
+                                it.copy(
+                                    expenses = updated,
+                                    todayExpenseTotal = expenseHabitStore.totalToday(updated),
+                                    weekExpenseTotal = expenseHabitStore.totalThisWeek(updated)
+                                )
+                            }
+                            val reply = ExpenseHabitParser.formatAddedReply(expCmd, prefs.speechLanguage)
+                            finishLocalActionReply(reply, "Expense logged: ₹${expCmd.amount} (${expCmd.note})", prefs, isBriefEligible = true)
+                            return@launch
+                        }
+                        is ExpenseHabitCommand.QueryTotal -> {
+                            val list = expenseHabitStore.loadExpenses()
+                            val total = if (expCmd.weekly) expenseHabitStore.totalThisWeek(list) else expenseHabitStore.totalToday(list)
+                            val reply = ExpenseHabitParser.formatTotalReply(total, expCmd.weekly, prefs.speechLanguage)
+                            finishLocalActionReply(reply, "Expense total queried (weekly=${expCmd.weekly}): ₹$total", prefs)
+                            return@launch
+                        }
+                        is ExpenseHabitCommand.AddWater -> {
+                            val habits = expenseHabitStore.adjustWater(expCmd.glasses)
+                            _uiState.update { it.copy(todayHabits = habits) }
+                            val reply = when (prefs.speechLanguage) {
+                                SpeechLanguage.TAMIL_IN -> "சூப்பர் பங்கு! இன்னைக்கு மொத்தம் ${habits.waterGlasses} கிளாஸ் தண்ணி குடிச்சிருக்கீங்க."
+                                SpeechLanguage.TANGLISH -> "Super pangu! Innaiku total ${habits.waterGlasses} glass water kudichirukeenga."
+                                SpeechLanguage.ENGLISH_IN -> "Nice! You're at ${habits.waterGlasses} glasses of water today."
+                            }
+                            finishLocalActionReply(reply, "Water habit updated: ${habits.waterGlasses} gl", prefs, isBriefEligible = true)
+                            return@launch
+                        }
+                        is ExpenseHabitCommand.AddStudyHours -> {
+                            val habits = expenseHabitStore.adjustStudyHours(expCmd.hours)
+                            _uiState.update { it.copy(todayHabits = habits) }
+                            val reply = when (prefs.speechLanguage) {
+                                SpeechLanguage.TAMIL_IN -> "செம்ம பங்கு! இன்னைக்கு மொத்தம் ${habits.studyHours} மணி நேரம் படிச்சிருக்கீங்க."
+                                SpeechLanguage.TANGLISH -> "Semma pangu! Innaiku total ${habits.studyHours} hours padichirukeenga."
+                                SpeechLanguage.ENGLISH_IN -> "Great focus! You've logged ${habits.studyHours} study hours today."
+                            }
+                            finishLocalActionReply(reply, "Study habit updated: ${habits.studyHours} h", prefs, isBriefEligible = true)
+                            return@launch
+                        }
+                    }
+                }
+
+                // -0.1. Instant offline ECE Lab & Madurai shortcuts.
+                EceMaduraiUtils.tryAnswerLocally(spokenText, sttAlternatives, prefs.speechLanguage)?.let { utilReply ->
+                    finishLocalActionReply(utilReply, "Local utility / ECE shortcut", prefs)
+                    return@launch
+                }
+
                 // 0. Intercept offline Personal Memory Vault & Quick Notes (works 100% offline without API key).
                 val vaultCommand = VaultNotesParser.parse(spokenText, sttAlternatives)
                 if (vaultCommand != null) {
@@ -1731,6 +2214,33 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     return@launch
                 }
 
+                // 3. Keyless Open-Meteo Live Weather query (no GPS required, defaults to saved city / Madurai).
+                val weatherCity = WeatherController.parseWeatherCityQuery(spokenText, sttAlternatives, prefs.weatherCity)
+                if (weatherCity != null) {
+                    val report = WeatherController.fetchWeather(weatherCity)
+                    if (report != null) {
+                        val weatherReply = WeatherController.formatSpokenReport(report, prefs.speechLanguage)
+                        finishLocalActionReply(weatherReply, "Open-Meteo weather: ${report.city} ${report.temperatureC}°C", prefs)
+                        return@launch
+                    }
+                }
+
+                // 4. Live Search-grounded Gemini query (news, gold rate, cricket scores, current events).
+                if (aiRepository.isLiveSearchQuery(spokenText, sttAlternatives)) {
+                    val (liveReply, grounded) = aiRepository.answerLiveQueryWithGrounding(
+                        userText = spokenText,
+                        language = prefs.speechLanguage,
+                        persona = prefs.persona,
+                        userName = prefs.userName
+                    )
+                    finishLocalActionReply(
+                        reply = liveReply,
+                        logMessage = if (grounded) "Gemini live search grounding" else "Live search grounding unavailable on key",
+                        prefs = prefs
+                    )
+                    return@launch
+                }
+
                 val batteryPercent = NotificationStore.readBatteryPercent(app)
                 val nowTimeLabel = NotificationStore.formatCurrentTime()
                 val unreadCount = _uiState.value.notificationSummary.totalCount
@@ -1744,7 +2254,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     userName = prefs.userName,
                     sttAlternatives = sttAlternatives,
                     funModeHint = funModeHint,
-                    memoryVaultContext = memoryVaultStore.buildPromptContext()
+                    memoryVaultContext = memoryVaultStore.buildPromptContext(),
+                    persona = prefs.persona,
+                    weatherCity = prefs.weatherCity
                 )
 
                 val replyToSpeak = routed.spokenReply
@@ -1983,6 +2495,47 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             if (isOn) return "on"
         }
         return null
+    }
+
+    private fun parsePersonaSwitch(primary: String, alternatives: List<String>): PanguPersona? {
+        val candidates = (listOf(primary) + alternatives).map { it.trim().lowercase(Locale.ROOT) }
+        for (text in candidates) {
+            // Leave light-specific phrases like "study light" for WiZ smart bulb.
+            if (text.contains("light") || text.contains("bulb") || text.contains("lamp") || text.contains("vilakku")) {
+                continue
+            }
+            if (text.contains("study mentor") || text.contains("mentor mode") ||
+                text.contains("study mode") || text.contains("teacher mode") ||
+                text.contains("படிப்பு மோட்")
+            ) {
+                return PanguPersona.STUDY_MENTOR
+            }
+            if (text.contains("mass mode") || text.contains("punch mode") || text.contains("மாஸ் மோட்")) {
+                return PanguPersona.MASS_MODE
+            }
+            if (text.contains("normal mode") || text.contains("normal pangu") || text.contains("நார்மல் மோட்")) {
+                return PanguPersona.NORMAL
+            }
+        }
+        return null
+    }
+
+    private fun formatPersonaSwitchReply(persona: PanguPersona, language: SpeechLanguage): String = when (persona) {
+        PanguPersona.NORMAL -> when (language) {
+            SpeechLanguage.TAMIL_IN -> "சரி பங்கு, நார்மல் மோடுக்கு வந்தாச்சு!"
+            SpeechLanguage.TANGLISH -> "Done pangu, Normal Pangu mode-ku vandhaachu!"
+            SpeechLanguage.ENGLISH_IN -> "Switched back to Normal Pangu mode!"
+        }
+        PanguPersona.STUDY_MENTOR -> when (language) {
+            SpeechLanguage.TAMIL_IN -> "சரி, Study Mentor மோட் ஆன் பண்ணிட்டேன்! எந்த டாபிக் அல்லது சர்க்யூட் டவுட் கேக்கலாம்."
+            SpeechLanguage.TANGLISH -> "Study Mentor mode ON! ECE circuits, C, Python, MATLAB edhu venumnaalum kelunga."
+            SpeechLanguage.ENGLISH_IN -> "Study Mentor mode enabled. Ask me any engineering or coding question!"
+        }
+        PanguPersona.MASS_MODE -> when (language) {
+            SpeechLanguage.TAMIL_IN -> "இனிமே ஆட்டம் ஆரம்பம் பங்கு! மாஸ் மோட் ஆன் ஆயிடுச்சு!"
+            SpeechLanguage.TANGLISH -> "Aattam aarambam pangu! Mass Mode ON aayiduchu, sollunga enna scene?"
+            SpeechLanguage.ENGLISH_IN -> "Mass Mode is ON! Let's roll!"
+        }
     }
 
     override fun onCleared() {

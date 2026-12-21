@@ -87,14 +87,26 @@ enum class GeminiVoice(val voiceName: String, val label: String) {
     }
 }
 
-const val DEFAULT_TTS_RATE = 1.05f
+enum class PanguPersona(val id: String, val label: String) {
+    NORMAL("normal", "Normal Pangu"),
+    STUDY_MENTOR("study_mentor", "Study Mentor"),
+    MASS_MODE("mass_mode", "Mass Mode");
+
+    companion object {
+        fun fromId(id: String?): PanguPersona =
+            entries.firstOrNull { it.id == id } ?: NORMAL
+    }
+}
+
+const val DEFAULT_TTS_RATE = 1.0f
 const val DEFAULT_TTS_PITCH = 1.0f
+const val DEFAULT_WEATHER_CITY = "Madurai"
 
 data class VoicePreferences(
     val autoGreetOnUnlock: Boolean = false,
     val readNotificationsAloud: Boolean = true,
     val privacyModeEarphonesOnly: Boolean = false,
-    val liveConversationMode: Boolean = false,
+    val liveConversationMode: Boolean = true,
     val briefModeEnabled: Boolean = false,
     val batteryAlertsEnabled: Boolean = true,
     val announceIncomingCalls: Boolean = false,
@@ -104,7 +116,9 @@ data class VoicePreferences(
     val voiceStyle: VoiceStyle = VoiceStyle.DEVICE_TTS,
     val geminiVoice: GeminiVoice = GeminiVoice.AOEDE,
     val speechRate: Float = DEFAULT_TTS_RATE,
-    val speechPitch: Float = DEFAULT_TTS_PITCH
+    val speechPitch: Float = DEFAULT_TTS_PITCH,
+    val persona: PanguPersona = PanguPersona.NORMAL,
+    val weatherCity: String = DEFAULT_WEATHER_CITY
 )
 
 class VoicePreferencesRepository(private val context: Context) {
@@ -123,6 +137,8 @@ class VoicePreferencesRepository(private val context: Context) {
         val GEMINI_VOICE = stringPreferencesKey("gemini_voice")
         val SPEECH_RATE = androidx.datastore.preferences.core.floatPreferencesKey("speech_rate")
         val SPEECH_PITCH = androidx.datastore.preferences.core.floatPreferencesKey("speech_pitch")
+        val PANGU_PERSONA = stringPreferencesKey("pangu_persona")
+        val WEATHER_CITY = stringPreferencesKey("weather_city")
     }
 
     val preferences: Flow<VoicePreferences> = context.voiceDataStore.data.map { prefs ->
@@ -130,7 +146,7 @@ class VoicePreferencesRepository(private val context: Context) {
             autoGreetOnUnlock = prefs[Keys.AUTO_GREET] ?: false,
             readNotificationsAloud = prefs[Keys.READ_NOTIFICATIONS] ?: true,
             privacyModeEarphonesOnly = prefs[Keys.PRIVACY_MODE] ?: false,
-            liveConversationMode = prefs[Keys.LIVE_CONVERSATION] ?: false,
+            liveConversationMode = prefs[Keys.LIVE_CONVERSATION] ?: true,
             briefModeEnabled = prefs[Keys.BRIEF_MODE] ?: false,
             batteryAlertsEnabled = prefs[Keys.BATTERY_ALERTS] ?: true,
             announceIncomingCalls = prefs[Keys.ANNOUNCE_INCOMING_CALLS] ?: false,
@@ -140,7 +156,9 @@ class VoicePreferencesRepository(private val context: Context) {
             voiceStyle = VoiceStyle.fromId(prefs[Keys.VOICE_STYLE]),
             geminiVoice = GeminiVoice.fromName(prefs[Keys.GEMINI_VOICE]),
             speechRate = (prefs[Keys.SPEECH_RATE] ?: DEFAULT_TTS_RATE).coerceIn(0.8f, 1.4f),
-            speechPitch = (prefs[Keys.SPEECH_PITCH] ?: DEFAULT_TTS_PITCH).coerceIn(0.8f, 1.2f)
+            speechPitch = (prefs[Keys.SPEECH_PITCH] ?: DEFAULT_TTS_PITCH).coerceIn(0.8f, 1.2f),
+            persona = PanguPersona.fromId(prefs[Keys.PANGU_PERSONA]),
+            weatherCity = prefs[Keys.WEATHER_CITY].orEmpty().trim().ifEmpty { DEFAULT_WEATHER_CITY }
         )
     }
 
@@ -200,6 +218,15 @@ class VoicePreferencesRepository(private val context: Context) {
         context.voiceDataStore.edit { it[Keys.SPEECH_PITCH] = pitch.coerceIn(0.8f, 1.2f) }
     }
 
+    suspend fun setPersona(persona: PanguPersona) {
+        context.voiceDataStore.edit { it[Keys.PANGU_PERSONA] = persona.id }
+    }
+
+    suspend fun setWeatherCity(city: String) {
+        val clean = city.trim().ifEmpty { DEFAULT_WEATHER_CITY }
+        context.voiceDataStore.edit { it[Keys.WEATHER_CITY] = clean }
+    }
+
     suspend fun restoreNonSensitive(restored: VoicePreferences) {
         context.voiceDataStore.edit { prefs ->
             prefs[Keys.AUTO_GREET] = restored.autoGreetOnUnlock
@@ -215,6 +242,8 @@ class VoicePreferencesRepository(private val context: Context) {
             prefs[Keys.GEMINI_VOICE] = restored.geminiVoice.voiceName
             prefs[Keys.SPEECH_RATE] = restored.speechRate.coerceIn(0.8f, 1.4f)
             prefs[Keys.SPEECH_PITCH] = restored.speechPitch.coerceIn(0.8f, 1.2f)
+            prefs[Keys.PANGU_PERSONA] = restored.persona.id
+            prefs[Keys.WEATHER_CITY] = restored.weatherCity.trim().ifEmpty { DEFAULT_WEATHER_CITY }
         }
     }
 }

@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_pangu_bg"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="16dp"
+    android:paddingEnd="12dp"
+    android:paddingTop="8dp"
+    android:paddingBottom="8dp">
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/widget_title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/app_name"
+            android:textColor="#22D3EE"
+            android:textSize="17sp"
+            android:textStyle="bold"
+            android:letterSpacing="0.06" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/widget_subtitle"
+            android:textColor="#B4A9C7"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <ImageButton
+        android:id="@+id/widget_btn_mic"
+        android:layout_width="46dp"
+        android:layout_height="46dp"
+        android:layout_marginEnd="8dp"
+        android:background="@drawable/widget_pangu_btn_bg"
+        android:contentDescription="@string/cd_widget_mic"
+        android:padding="11dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/widget_ic_mic" />
+
+    <ImageButton
+        android:id="@+id/widget_btn_camera"
+        android:layout_width="46dp"
+        android:layout_height="46dp"
+        android:layout_marginEnd="8dp"
+        android:background="@drawable/widget_pangu_btn_bg"
+        android:contentDescription="@string/cd_widget_camera"
+        android:padding="11dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/widget_ic_camera" />
+
+    <ImageButton
+        android:id="@+id/widget_btn_light"
+        android:layout_width="46dp"
+        android:layout_height="46dp"
+        android:background="@drawable/widget_pangu_btn_bg"
+        android:contentDescription="@string/cd_widget_light"
+        android:padding="11dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/widget_ic_light" />
+
+</LinearLayout>

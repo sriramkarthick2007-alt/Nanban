@@ -29,7 +29,7 @@ private const val EXTRA_ENABLE_LANGUAGE_SWITCH = "android.speech.extra.ENABLE_LA
 private const val LANGUAGE_SWITCH_BALANCED = "balanced"
 private const val ERROR_LANGUAGE_NOT_SUPPORTED_COMPAT = 12
 private const val ERROR_LANGUAGE_UNAVAILABLE_COMPAT = 13
-private const val DEFAULT_SPEECH_RATE = 1.05f
+private const val DEFAULT_SPEECH_RATE = 1.0f
 private const val DEFAULT_SPEECH_PITCH = 1.0f
 
 private val TANGLISH_APP_BIAS_TERMS = arrayListOf(
@@ -148,30 +148,81 @@ object AudioRouteChecker {
  * Tamil (ta-IN) or Indian English (en-IN) voice available on the device.
  */
 object TtsVoiceSelector {
+    private val MARKDOWN_SYMBOLS_REGEX = Regex("""[\*#`_~>]+""")
+    private val BULLET_PREFIX_REGEX = Regex("""(?m)^\s*[-•+]\s+""")
+    private val URL_REGEX = Regex("""https?://\S+""")
+    private val WHITESPACE_REGEX = Regex("""\s{2,}""")
+
+    /**
+     * Strips markdown punctuation (*, #, -, backticks, bullets), URLs, and emojis
+     * so TTS speaks cleanly without reading symbols aloud.
+     */
+    fun sanitizeForSpeech(rawText: String): String {
+        val noUrls = URL_REGEX.replace(rawText, "")
+        val noBullets = BULLET_PREFIX_REGEX.replace(noUrls, "")
+        val noMarkdown = MARKDOWN_SYMBOLS_REGEX.replace(noBullets, "")
+            .replace(" - ", " ")
+            .replace("•", " ")
+        val sb = StringBuilder(noMarkdown.length)
+        var i = 0
+        while (i < noMarkdown.length) {
+            val cp = noMarkdown.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            val isEmojiOrSymbol = cp in 0x1F000..0x1FAFF ||
+                cp in 0x2600..0x27BF ||
+                cp in 0xFE00..0xFE0F ||
+                cp in 0x200D..0x200D ||
+                cp in 0x2300..0x23FF ||
+                cp in 0x2B00..0x2BFF
+            if (!isEmojiOrSymbol) {
+                sb.appendCodePoint(cp)
+            }
+            i += charCount
+        }
+        return WHITESPACE_REGEX.replace(sb.toString(), " ").trim()
+    }
+
     fun targetLocaleFor(language: SpeechLanguage): Locale =
-        Locale.Builder()
-            .setLanguage(language.ttsLanguage)
-            .setRegion(language.ttsCountry)
-            .build()
+        when (language) {
+            SpeechLanguage.TAMIL_IN, SpeechLanguage.TANGLISH -> Locale("ta", "IN")
+            SpeechLanguage.ENGLISH_IN -> Locale("en", "IN")
+        }
 
     fun applyBestVoice(engine: TextToSpeech, language: SpeechLanguage) {
         val targetLocale = targetLocaleFor(language)
+        val fallbackEnIn = Locale("en", "IN")
+
+        // 1. Explicitly set target locale first so Google TTS loads its downloaded voice pack.
+        val langResult = engine.setLanguage(targetLocale)
+
+        // 2. On API 21+, pick the best installed ta-IN voice preferring non-network (offline downloaded).
         val bestVoice = selectHighestQualityVoice(engine, targetLocale)
         if (bestVoice != null) {
             val result = engine.setVoice(bestVoice)
             if (result >= TextToSpeech.SUCCESS) {
-                Log.d(TAG, "Selected TTS voice: ${bestVoice.name} (${bestVoice.locale}, offline=${!bestVoice.isNetworkConnectionRequired}, q=${bestVoice.quality})")
+                Log.d(
+                    TAG,
+                    "Selected TTS voice: ${bestVoice.name} (${bestVoice.locale}, offline=${!bestVoice.isNetworkConnectionRequired}, q=${bestVoice.quality})"
+                )
                 return
             }
         }
 
-        val langResult = engine.isLanguageAvailable(targetLocale)
-        engine.language = when {
-            langResult >= TextToSpeech.LANG_AVAILABLE -> targetLocale
-            engine.isLanguageAvailable(Locale.forLanguageTag("en-IN")) >= TextToSpeech.LANG_AVAILABLE ->
-                Locale.forLanguageTag("en-IN")
-            engine.isLanguageAvailable(Locale.US) >= TextToSpeech.LANG_AVAILABLE -> Locale.US
-            else -> Locale.getDefault()
+        // 3. If ta-IN is missing or unavailable, gracefully fall back to en-IN (then US/default).
+        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            val enInVoice = selectHighestQualityVoice(engine, fallbackEnIn)
+            if (enInVoice != null && engine.setVoice(enInVoice) >= TextToSpeech.SUCCESS) {
+                Log.d(TAG, "Fell back to en-IN voice: ${enInVoice.name}")
+                return
+            }
+            val enInResult = engine.setLanguage(fallbackEnIn)
+            if (enInResult == TextToSpeech.LANG_MISSING_DATA || enInResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                engine.language = if (engine.isLanguageAvailable(Locale.US) >= TextToSpeech.LANG_AVAILABLE) {
+                    Locale.US
+                } else {
+                    Locale.getDefault()
+                }
+            }
         }
     }
 
@@ -195,11 +246,11 @@ object TtsVoiceSelector {
     private fun scoreVoice(voice: Voice, targetLocale: Locale): Int {
         var score = 0
         if (voice.locale.country.equals(targetLocale.country, ignoreCase = true)) {
-            score += 1_000
+            score += 2_000
         }
-        // Prefer offline local voices when high quality, while still allowing high-quality network voices.
+        // Strongly prefer downloaded offline voices (!isNetworkConnectionRequired) for fast OnePlus 7T playback.
         if (!voice.isNetworkConnectionRequired) {
-            score += 350
+            score += 1_500
         }
         score += when (voice.quality) {
             Voice.QUALITY_VERY_HIGH -> 500
@@ -210,7 +261,9 @@ object TtsVoiceSelector {
         }
         if (voice.name.contains("neural", ignoreCase = true) ||
             voice.name.contains("wavenet", ignoreCase = true) ||
-            voice.name.contains("x-ta", ignoreCase = true)
+            voice.name.contains("x-ta", ignoreCase = true) ||
+            voice.name.contains("tac", ignoreCase = true) ||
+            voice.name.contains("tad", ignoreCase = true)
         ) {
             score += 120
         }
@@ -507,8 +560,14 @@ class TextToSpeechManager(
                     onSpeakingChanged(false)
                 }
             })
-            tts?.setSpeechRate(speechRate)
-            tts?.setPitch(speechPitch)
+            tts?.let { engine ->
+                // Explicitly prioritize downloaded ta-IN voice immediately on init.
+                val initialLang = configuredLanguage ?: SpeechLanguage.TAMIL_IN
+                TtsVoiceSelector.applyBestVoice(engine, initialLang)
+                configuredLanguage = initialLang
+                engine.setSpeechRate(speechRate)
+                engine.setPitch(speechPitch)
+            }
 
             pendingUtterance?.let { (text, lang) ->
                 pendingUtterance = null
@@ -521,7 +580,7 @@ class TextToSpeechManager(
     }
 
     fun applyVoiceTuning(rate: Float, pitch: Float) {
-        speechRate = rate.coerceIn(0.8f, 1.4f)
+        speechRate = rate.coerceIn(0.8f, 1.3f)
         speechPitch = pitch.coerceIn(0.8f, 1.2f)
         tts?.setSpeechRate(speechRate)
         tts?.setPitch(speechPitch)
@@ -542,7 +601,7 @@ class TextToSpeechManager(
     }
 
     fun speak(text: String, language: SpeechLanguage) {
-        val cleanText = text.trim()
+        val cleanText = TtsVoiceSelector.sanitizeForSpeech(text)
         if (cleanText.isEmpty()) return
 
         if (!isReady) {

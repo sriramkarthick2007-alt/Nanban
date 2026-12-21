@@ -49,6 +49,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.Icon
@@ -63,6 +64,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -81,7 +83,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.SpeechLanguage
 import com.example.ui.components.AuroraMercuryRing
+import com.example.ui.components.DailyBriefCard
 import com.example.ui.components.DebugRouterPill
+import com.example.ui.components.ExpensesHabitsFullScreen
 import com.example.ui.components.GlassPillMicBar
 import com.example.ui.components.OrbMode
 import com.example.ui.components.SettingsModalSheet
@@ -202,6 +206,12 @@ fun AssistantScreen(
         }
     }
 
+    LaunchedEffect(state.cameraLaunchNonce) {
+        if (state.cameraLaunchNonce > 0) {
+            onCameraButtonTapped()
+        }
+    }
+
     LaunchedEffect(state.permissionRequestNonce) {
         val pendingType = state.pendingPermissionType ?: return@LaunchedEffect
         viewModel.onPermissionPromptLaunched()
@@ -233,11 +243,11 @@ fun AssistantScreen(
 
     val cdAuroraOrb = stringResource(R.string.cd_aurora_orb)
 
-    BackHandler(enabled = state.isDebugPillExpanded || state.isTranscriptExpanded) {
-        if (state.isDebugPillExpanded) {
-            viewModel.collapseDebugPill()
-        } else {
-            viewModel.collapseTranscriptSheet()
+    BackHandler(enabled = state.isDebugPillExpanded || state.showHistoryModal || state.showDailyBrief) {
+        when {
+            state.showHistoryModal -> viewModel.closeHistoryModal()
+            state.showDailyBrief -> viewModel.dismissDailyBrief()
+            else -> viewModel.collapseDebugPill()
         }
     }
 
@@ -333,6 +343,24 @@ fun AssistantScreen(
                         )
                     }
 
+                    val cdHistory = stringResource(R.string.cd_history_open)
+                    IconButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.openHistoryModal()
+                        },
+                        modifier = Modifier
+                            .semantics { contentDescription = cdHistory }
+                            .testTag("header_history_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.History,
+                            contentDescription = null,
+                            tint = MercuryPearl.copy(alpha = 0.72f),
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
                     val cdSettings = stringResource(R.string.cd_settings_dot)
                     IconButton(
                         onClick = {
@@ -376,11 +404,7 @@ fun AssistantScreen(
                     .fillMaxWidth()
             ) {
                 val totalHeight = maxHeight
-                val maxOrbTarget = if (state.isTranscriptExpanded) {
-                    minOf(maxWidth, totalHeight * 0.34f, 200.dp)
-                } else {
-                    minOf(maxWidth, totalHeight * 0.62f, 340.dp)
-                }
+                val maxOrbTarget = minOf(maxWidth, totalHeight * 0.64f, 360.dp)
                 val animatedOrbSize by animateDpAsState(
                     targetValue = maxOrbTarget,
                     animationSpec = spring(
@@ -389,7 +413,6 @@ fun AssistantScreen(
                     ),
                     label = "orb_responsive_size"
                 )
-                val maxSheetListHeight = (totalHeight * 0.42f).coerceIn(150.dp, 320.dp)
 
                 Column(
                     modifier = Modifier.fillMaxSize(),
@@ -397,7 +420,7 @@ fun AssistantScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .weight(if (state.isTranscriptExpanded) 0.45f else 1f, fill = true)
+                            .weight(1f, fill = true)
                             .fillMaxWidth(),
                         contentAlignment = Alignment.Center
                     ) {
@@ -445,56 +468,55 @@ fun AssistantScreen(
                         }
                     }
 
-                    // Live whispers stay clean and uncluttered when transcript sheet is collapsed
-                    AnimatedVisibility(visible = !state.isTranscriptExpanded) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .widthIn(max = 460.dp)
-                                .padding(horizontal = 12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                    // Pure Voice-First live 1–2 line captions (subtitle of user & Pangu)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 460.dp)
+                            .padding(horizontal = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        AnimatedVisibility(
+                            visible = state.liveTranscript.isNotBlank(),
+                            enter = fadeIn(tween(220)) + slideInVertically { it / 3 },
+                            exit = fadeOut(tween(180)) + slideOutVertically { it / 3 }
                         ) {
-                            AnimatedVisibility(
-                                visible = state.liveTranscript.isNotBlank(),
-                                enter = fadeIn(tween(220)) + slideInVertically { it / 3 },
-                                exit = fadeOut(tween(180)) + slideOutVertically { it / 3 }
-                            ) {
-                                Text(
-                                    text = "“${state.liveTranscript}”",
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        color = AmberChampagne.copy(alpha = 0.85f),
-                                        fontSize = 13.sp,
-                                        lineHeight = 19.sp
-                                    ),
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .padding(bottom = 8.dp)
-                                        .testTag("live_transcript_text")
-                                )
-                            }
+                            Text(
+                                text = "“${state.liveTranscript}”",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    color = AmberChampagne.copy(alpha = 0.82f),
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp
+                                ),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .padding(bottom = 6.dp)
+                                    .testTag("live_transcript_text")
+                            )
+                        }
 
-                            AnimatedVisibility(
-                                visible = state.assistantText.isNotBlank() && state.orbMode != OrbMode.LISTENING,
-                                enter = fadeIn(tween(260)) + slideInVertically { it / 4 },
-                                exit = fadeOut(tween(180))
-                            ) {
-                                Text(
-                                    text = state.assistantText,
-                                    style = MaterialTheme.typography.bodyLarge.copy(
-                                        color = TextPrimary.copy(alpha = 0.88f),
-                                        fontSize = 14.sp,
-                                        lineHeight = 21.sp
-                                    ),
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .padding(bottom = 10.dp)
-                                        .testTag("assistant_reply_text")
-                                )
-                            }
+                        AnimatedVisibility(
+                            visible = state.assistantText.isNotBlank() && state.orbMode != OrbMode.LISTENING,
+                            enter = fadeIn(tween(260)) + slideInVertically { it / 4 },
+                            exit = fadeOut(tween(180))
+                        ) {
+                            Text(
+                                text = state.assistantText,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    color = TextPrimary.copy(alpha = 0.90f),
+                                    fontSize = 14.5.sp,
+                                    lineHeight = 21.sp
+                                ),
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .padding(bottom = 10.dp)
+                                    .testTag("assistant_reply_text")
+                            )
+                        }
 
                             AnimatedVisibility(
                                 visible = state.errorMessage.isNotBlank() && state.orbMode == OrbMode.ERROR,
@@ -537,7 +559,6 @@ fun AssistantScreen(
                                                     fontSize = 12.sp
                                                 )
                                             )
-                                        }
                                     }
                                 }
                             }
@@ -658,19 +679,7 @@ fun AssistantScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    // Scrollable frosted-glass transcript sheet directly below the liquid orb
-                    TranscriptSheet(
-                        entries = state.transcriptEntries,
-                        expanded = state.isTranscriptExpanded,
-                        maxExpandedHeight = maxSheetListHeight,
-                        onToggleExpanded = viewModel::toggleTranscriptSheet,
-                        onExpand = viewModel::expandTranscriptSheet,
-                        onCollapse = viewModel::collapseTranscriptSheet,
-                        onClear = viewModel::clearTranscript,
-                        onReplayEntry = viewModel::replayTranscriptEntry
-                    )
+                    Spacer(modifier = Modifier.height(8.dp))
                 }
             }
 
@@ -864,6 +873,11 @@ fun AssistantScreen(
                 onGeminiVoiceSelected = viewModel::setGeminiVoice,
                 onSpeechRateChanged = viewModel::setSpeechRate,
                 onSpeechPitchChanged = viewModel::setSpeechPitch,
+                onTestTamilVoice = viewModel::testTamilVoice,
+                onPersonaSelected = viewModel::setPersona,
+                onWeatherCitySaved = viewModel::setWeatherCity,
+                todayExpenseTotal = state.todayExpenseTotal,
+                onOpenExpensesHabits = viewModel::openExpensesScreen,
                 wizBulbIp = state.wizBulbIp,
                 wizFeedback = state.wizFeedback,
                 onSaveWizIp = viewModel::saveWizBulbIp,
@@ -918,6 +932,77 @@ fun AssistantScreen(
                     onClose = viewModel::closeVaultScreen
                 )
             }
+        }
+
+        if (state.showDailyBrief) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.56f))
+                    .clickable(onClick = viewModel::dismissDailyBrief)
+                    .padding(horizontal = 20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                DailyBriefCard(
+                    visible = true,
+                    data = state.dailyBriefData,
+                    onToggleLight = viewModel::toggleWizFromBrief,
+                    onOpenNotes = {
+                        viewModel.dismissDailyBrief()
+                        viewModel.openQuickNotes()
+                    },
+                    onOpenExpenses = {
+                        viewModel.dismissDailyBrief()
+                        viewModel.openExpensesScreen()
+                    },
+                    onReadBrief = { viewModel.triggerDailyBrief(speak = true) },
+                    onDismiss = viewModel::dismissDailyBrief,
+                    modifier = Modifier.clickable(enabled = false) {}
+                )
+            }
+        }
+
+        if (state.showHistoryModal) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .clickable(onClick = viewModel::closeHistoryModal)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(horizontal = 18.dp, vertical = 28.dp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                TranscriptSheet(
+                    entries = state.transcriptEntries,
+                    expanded = true,
+                    isModal = true,
+                    speakingEntryId = state.speakingEntryId,
+                    maxExpandedHeight = 520.dp,
+                    onToggleExpanded = viewModel::closeHistoryModal,
+                    onExpand = {},
+                    onCollapse = viewModel::closeHistoryModal,
+                    onClear = viewModel::clearTranscript,
+                    onReplayEntry = viewModel::replayTranscriptEntry,
+                    onSaveToNote = viewModel::saveEntryToNote,
+                    onToggleSpeakEntry = viewModel::toggleSpeakEntry,
+                    modifier = Modifier.clickable(enabled = false) {}
+                )
+            }
+        }
+
+        if (state.showExpensesScreen) {
+            ExpensesHabitsFullScreen(
+                expenses = state.expenses,
+                todayTotal = state.todayExpenseTotal,
+                weekTotal = state.weekExpenseTotal,
+                habits = state.todayHabits,
+                onAddExpense = viewModel::addManualExpense,
+                onDeleteExpense = viewModel::deleteExpense,
+                onAdjustWater = viewModel::adjustWater,
+                onAdjustStudyHours = viewModel::adjustStudyHours,
+                onClose = viewModel::closeExpensesScreen
+            )
         }
 
         if (state.showWelcomeDialog) {

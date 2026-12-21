@@ -84,6 +84,11 @@
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
 
         <!-- Background Unlock Morning Briefing receiver (once per day after 5:00 AM) -->
@@ -141,6 +146,19 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <!-- Sleek 4x1 dark home screen mini widget (Mic, Camera, background WiZ Light toggle) -->
+        <receiver
+            android:name=".background.PanguWidgetProvider"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.sriram.pangu.ACTION_TOGGLE_WIZ_LIGHT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/pangu_widget_info" />
+        </receiver>
     </application>
 
 </manifest>

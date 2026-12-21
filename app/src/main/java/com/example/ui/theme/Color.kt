@@ -32,3 +32,10 @@ val TextFaint = Color(0x38F2F2F4)
 
 // Subtle semantic error (warm coral-amber so it stays cohesive)
 val SoftError = Color(0xFFFF7A5C)
+
+// Pangu neon cyan-to-purple Gemini-style signature accents
+val PanguCyan = Color(0xFF22E4FF)
+val PanguPurple = Color(0xFFA855F7)
+val PanguCyanGlow = Color(0x2E22E4FF)
+val PanguPurpleGlow = Color(0x2EA855F7)
+

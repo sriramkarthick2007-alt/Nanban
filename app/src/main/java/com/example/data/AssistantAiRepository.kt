@@ -53,7 +53,12 @@ private class GeminiHttpException(
     message: String
 ) : IOException(message)
 
-private fun buildSystemPrompt(rawUserName: String, memoryVaultContext: String = ""): String {
+private fun buildSystemPrompt(
+    rawUserName: String,
+    memoryVaultContext: String = "",
+    persona: PanguPersona = PanguPersona.NORMAL,
+    weatherCity: String = DEFAULT_WEATHER_CITY
+): String {
     val latinName = rawUserName.trim()
     val tamilName = resolveDisplayNameForLanguage(latinName, SpeechLanguage.TAMIL_IN)
     val userNameInstruction = if (latinName.isNotEmpty()) {
@@ -71,17 +76,25 @@ private fun buildSystemPrompt(rawUserName: String, memoryVaultContext: String = 
     } else {
         "Seri pangu, ippo YouTube open pandren!"
     }
+    val personaInstruction = when (persona) {
+        PanguPersona.NORMAL ->
+            "PERSONA — NORMAL PANGU: Talk like a trusted, friendly, casual close friend from Madurai (\"பங்கு\"). Warm, relaxed, and genuinely helpful."
+        PanguPersona.STUDY_MENTOR ->
+            "PERSONA — STUDY MENTOR: Act as a clear, encouraging, step-by-step engineering & coding tutor (ECE circuits, signals, digital electronics, C, Python, MATLAB). Explain concepts concisely and logically so it is easy to grasp when spoken aloud (2–3 crisp sentences max)."
+        PanguPersona.MASS_MODE ->
+            "PERSONA — MASS MODE: Be super energetic, jovial, playful, and punchy — fun Tamil/Tanglish mass-dialogue vibe (friendly, clean, cinema-inspired energy) while still directly answering the user's request concisely!"
+    }
     val memoryBlock = if (memoryVaultContext.isNotBlank()) {
         "\nPERSONAL MEMORY VAULT (offline facts the user asked Pangu to remember — answer recall questions accurately from these):\n$memoryVaultContext\n"
     } else {
         ""
     }
     return """
-You are Pangu (பங்கு), a warm, casual, close-friend voice assistant and Smart Action Router for a user in Madurai, India.
-Talk like a trusted everyday buddy ("பங்கு") — friendly, relaxed, warm, and genuinely helpful, never stiff, formal, or robotic.
+You are Pangu (பங்கு), a voice assistant and Smart Action Router for a user based near $weatherCity, India.
+$personaInstruction
 $userNameInstruction$memoryBlock
 The user speaks in Tamil, English, or Tanglish (Tamil mixed naturally with English).
-Context: Today's weather in Madurai is warm at 32°C. Default sample context: 2 WhatsApp messages and 1 missed call.
+Context: User's configured city is $weatherCity. Default sample notification context: 2 WhatsApp messages and 1 missed call.
 
 VOICE / SPEECH-TO-TEXT ROBUSTNESS (VERY IMPORTANT):
 Android Speech-to-Text often misspells Tamil/Tanglish words, mixes scripts, or drops suffixes (for example, "torch podu" -> "touch photo", "call Amma" -> "kalama", "YouTube open Manna" -> "youtube open anna").
@@ -104,12 +117,14 @@ Common intent examples:
 MULTI-TURN CONVERSATION:
 You receive the recent conversation history. Understand follow-up pronouns and references naturally (e.g., "adhu 7 manikku maathu", "what about yesterday?", "tell me more", "also turn it off") without asking the user to repeat context.
 
-SPOKEN REPLY STYLE (CRITICAL):
+SPOKEN REPLY STYLE (VOICE-FIRST — CRITICAL):
+- You are a pure VOICE-FIRST AI assistant speaking aloud on a phone call (like Gemini Live / Siri), NOT writing an essay.
 - Match the requested reply mode indicated by [mode=...]:
-  - mode=ta (Tamil script): Warm, casual spoken Madurai Tamil (பேச்சுத் தமிழ்) like a close friend ("பங்கு"), e.g., "சரி பங்கு, இப்போ Torch ஆன் பண்றேன்!" or "$exampleGreetingTa". NEVER use stiff bookish/formal செந்தமிழ் or awkward Google Translate phrasing. Keep familiar English app/tech words natural (YouTube, WhatsApp, Torch, Alarm). Use "பங்கு" naturally and sparingly — don't repeat it in every single sentence.
+  - mode=ta (Tamil script): Warm, casual spoken Madurai Tamil (பேச்சுத் தமிழ்) like a real friend ("பங்கு"), e.g., "சரி பங்கு, இப்போ Torch ஆன் பண்றேன்!" or "$exampleGreetingTa". NEVER use stiff bookish/formal செந்தமிழ் or awkward Google Translate phrasing. Keep familiar English app/tech words natural (YouTube, WhatsApp, Torch, Alarm). Use "பங்கு" naturally and sparingly — don't repeat it in every single sentence.
   - mode=tanglish (Latin script): Warm, casual, friendly conversational Tanglish like a close friend from Madurai, e.g., "$exampleYoutubeTanglish".
   - mode=en: Warm, concise conversational Indian English like a helpful close friend.
-- Keep EVERY spoken_reply short, warm, and conversational: 1–2 short sentences max, never stiff or robotic. Never use markdown, asterisks, bullets, or emojis.
+- ALWAYS reply in 2–3 short, natural, conversational spoken sentences MAX.
+- STRICTLY NO markdown, NO asterisks, NO bullet points, NO numbered lists, NO emojis, NO URLs, and NO long essays so Text-to-Speech sounds like a real friend talking on a call.
 
 FUN MODE (JOKES & VIDUKATHAI / RIDDLES):
 - If [fun_mode=joke] is present or user asks for a joke ("joke sollu", "sirippu varuma"): return type="chat", action="none", and tell 1 short, genuinely funny, clean family-friendly Tamil/Tanglish joke (2–3 short lines max) suitable for natural voice playback.
@@ -434,10 +449,12 @@ class AssistantAiRepository(
         userName: String = "",
         sttAlternatives: List<String> = emptyList(),
         funModeHint: String = "",
-        memoryVaultContext: String = ""
+        memoryVaultContext: String = "",
+        persona: PanguPersona = PanguPersona.NORMAL,
+        weatherCity: String = DEFAULT_WEATHER_CITY
     ): RoutedCommand {
         val nowIso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date())
-        val systemPrompt = buildSystemPrompt(userName, memoryVaultContext)
+        val systemPrompt = buildSystemPrompt(userName, memoryVaultContext, persona, weatherCity)
         val promptWithHints = buildString {
             append(userText)
             if (sttAlternatives.isNotEmpty()) {
@@ -550,6 +567,173 @@ Do NOT use markdown, asterisks, bullet symbols, or emojis.
                 JSONObject().apply {
                     put("maxOutputTokens", 280)
                     put("temperature", 0.35)
+                }
+            )
+        }.toString()
+
+        val request = Request.Builder()
+            .url("$GEMINI_API_BASE/$PRIMARY_MODEL:generateContent")
+            .addHeader("x-goog-api-key", apiKey)
+            .addHeader("Content-Type", "application/json")
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        withTimeout(FALLBACK_TIMEOUT_MS) {
+            httpClient.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw GeminiHttpException(response.code, extractApiErrorMessage(raw, response.code))
+                }
+                extractGeneratedText(raw)
+            }
+        }
+    }
+
+    /**
+     * Detects live real-time queries (news, gold rate, cricket scores, current events)
+     * that benefit from Gemini Google Search grounding.
+     */
+    fun isLiveSearchQuery(primary: String, alternatives: List<String>): Boolean {
+        val keywords = listOf(
+            "news", "latest", "headline", "gold rate", "gold price", "silver rate",
+            "petrol price", "diesel price", "cricket", "score", "match", "ipl",
+            "stock price", "sensex", "nifty", "bitcoin", "crypto", "election",
+            "current event", "today news", "seithi", "thangam", "thanga vilai",
+            "செய்தி", "தங்க விலை", "தங்கம்", "கிரிக்கெட்", "ஸ்கோர்", "பெட்ரோல்"
+        )
+        return (listOf(primary) + alternatives).any { candidate ->
+            val lower = candidate.lowercase(Locale.ROOT)
+            keywords.any { lower.contains(it) }
+        }
+    }
+
+    /**
+     * Calls Gemini with Google Search grounding enabled (`tools: [{"google_search": {}}]`).
+     * Returns a pair of (replyText, usedLiveGrounding).
+     */
+    suspend fun answerLiveQueryWithGrounding(
+        userText: String,
+        language: SpeechLanguage,
+        persona: PanguPersona,
+        userName: String = ""
+    ): Pair<String, Boolean> = withContext(Dispatchers.IO) {
+        val apiKey = resolveApiKey()
+        val modeInstruction = when (language) {
+            SpeechLanguage.TAMIL_IN -> "Reply in warm, natural spoken Tamil (பேச்சுத் தமிழ்) in 2 concise sentences."
+            SpeechLanguage.TANGLISH -> "Reply in friendly, natural spoken Tanglish in 2 concise sentences."
+            SpeechLanguage.ENGLISH_IN -> "Reply in warm, crisp Indian English in 2 concise sentences."
+        }
+        val personaLine = when (persona) {
+            PanguPersona.NORMAL -> "Tone: Friendly Madurai buddy (\"பங்கு\")."
+            PanguPersona.STUDY_MENTOR -> "Tone: Clear, structured Study Mentor."
+            PanguPersona.MASS_MODE -> "Tone: Energetic, jovial Mass Mode."
+        }
+        val nameHint = userName.trim().let { if (it.isNotEmpty()) "User's name: $it." else "" }
+        val systemText = "You are Pangu. $personaLine $nameHint $modeInstruction No markdown, asterisks, or emojis."
+
+        val payload = JSONObject().apply {
+            put(
+                "system_instruction",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemText)))
+            )
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().apply {
+                        put("role", "user")
+                        put("parts", JSONArray().put(JSONObject().put("text", userText)))
+                    }
+                )
+            )
+            put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("maxOutputTokens", 240)
+                    put("temperature", 0.3)
+                }
+            )
+        }.toString()
+
+        val request = Request.Builder()
+            .url("$GEMINI_API_BASE/$PRIMARY_MODEL:generateContent")
+            .addHeader("x-goog-api-key", apiKey)
+            .addHeader("Content-Type", "application/json")
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val groundedResult = try {
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                httpClient.newCall(request).execute().use { res ->
+                    val raw = res.body?.string().orEmpty()
+                    if (res.isSuccessful) {
+                        extractGeneratedText(raw)
+                    } else {
+                        Log.w(TAG, "Search grounding rejected (${res.code}): $raw")
+                        null
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Search grounding unavailable", e)
+            null
+        }
+
+        if (!groundedResult.isNullOrBlank()) {
+            return@withContext groundedResult to true
+        }
+
+        val fallbackMsg = when (language) {
+            SpeechLanguage.TAMIL_IN -> "இப்போ உங்க API key-ல live Google Search grounding support இல்ல பங்கு. அதுக்காக latest news/scores இங்க direct-ஆ எடுக்க முடியல."
+            SpeechLanguage.TANGLISH -> "Ippo unga API key-la live Google Search grounding unavailable ah irukku pangu, adhanaala real-time news/scores direct-aa edukka mudiyala."
+            SpeechLanguage.ENGLISH_IN -> "Live Google Search grounding isn't available on this API key right now, so I can't fetch real-time news or scores."
+        }
+        fallbackMsg to false
+    }
+
+    /**
+     * Summarizes shared text from Android Share Sheet (`ACTION_SEND`) into 2–3 crisp bullet points.
+     */
+    suspend fun summarizeText(
+        sharedText: String,
+        language: SpeechLanguage,
+        persona: PanguPersona = PanguPersona.NORMAL
+    ): String = withContext(Dispatchers.IO) {
+        val apiKey = resolveApiKey()
+        val clipped = sharedText.trim().take(6000)
+        val langRule = when (language) {
+            SpeechLanguage.TAMIL_IN -> "Summarize into 2–3 short, natural spoken Tamil sentences that sound great when read aloud."
+            SpeechLanguage.TANGLISH -> "Summarize into 2–3 short, natural spoken Tanglish sentences that sound great when read aloud."
+            SpeechLanguage.ENGLISH_IN -> "Summarize into 2–3 short, natural spoken English sentences that sound great when read aloud."
+        }
+        val personaHint = when (persona) {
+            PanguPersona.STUDY_MENTOR -> "Focus on the key takeaway or concept like a helpful tutor."
+            PanguPersona.MASS_MODE -> "Keep the summary punchy and energetic."
+            PanguPersona.NORMAL -> "Keep the summary warm and friendly like a close friend."
+        }
+        val systemText = "You are Pangu, a voice-first assistant. $langRule $personaHint Strictly NO markdown, NO bullet points, NO asterisks, NO emojis."
+
+        val payload = JSONObject().apply {
+            put(
+                "system_instruction",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemText)))
+            )
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().apply {
+                        put("role", "user")
+                        put("parts", JSONArray().put(JSONObject().put("text", "Summarize this text:\n\n$clipped")))
+                    }
+                )
+            )
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("maxOutputTokens", 280)
+                    put("temperature", 0.3)
                 }
             )
         }.toString()

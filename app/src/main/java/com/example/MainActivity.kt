@@ -14,6 +14,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
+import com.example.background.PanguWidgetProvider
 import com.example.background.VoiceWakeService
 import com.example.ui.AssistantScreen
 import com.example.ui.AssistantViewModel
@@ -73,7 +74,28 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleWakeLaunchIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra(VoiceWakeService.EXTRA_START_LISTENING, false) == true) {
+        if (intent == null) return
+
+        // 1. Android Share Sheet (ACTION_SEND text/plain) -> summarize & speak aloud
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty().trim()
+            intent.removeExtra(Intent.EXTRA_TEXT)
+            intent.action = null
+            if (sharedText.isNotEmpty()) {
+                assistantViewModel.summarizeSharedText(sharedText)
+            }
+            return
+        }
+
+        // 2. Home Screen Widget Camera Vision 1-tap button
+        if (intent.getBooleanExtra(PanguWidgetProvider.EXTRA_OPEN_CAMERA_VISION, false)) {
+            intent.removeExtra(PanguWidgetProvider.EXTRA_OPEN_CAMERA_VISION)
+            assistantViewModel.requestCameraVisionFromWidget()
+            return
+        }
+
+        // 3. Wake word / Quick Settings Tile / Home Widget Mic button
+        if (intent.getBooleanExtra(VoiceWakeService.EXTRA_START_LISTENING, false)) {
             val trailingCommand = intent.getStringExtra(VoiceWakeService.EXTRA_WAKE_COMMAND).orEmpty().trim()
             intent.removeExtra(VoiceWakeService.EXTRA_START_LISTENING)
             intent.removeExtra(VoiceWakeService.EXTRA_WAKE_COMMAND)

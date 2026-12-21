@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,6 +35,8 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.MarkChatUnread
 import androidx.compose.material.icons.outlined.MicNone
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Psychology
@@ -86,6 +89,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.background.LocalReminder
 import com.example.data.GeminiVoice
+import com.example.data.PanguPersona
 import com.example.data.SpeechLanguage
 import com.example.data.VoicePreferences
 import com.example.data.VoiceStyle
@@ -127,6 +131,11 @@ fun SettingsModalSheet(
     onGeminiVoiceSelected: (GeminiVoice) -> Unit,
     onSpeechRateChanged: (Float) -> Unit,
     onSpeechPitchChanged: (Float) -> Unit,
+    onTestTamilVoice: () -> Unit = {},
+    onPersonaSelected: (PanguPersona) -> Unit,
+    onWeatherCitySaved: (String) -> Unit,
+    todayExpenseTotal: Double,
+    onOpenExpensesHabits: () -> Unit,
     wizBulbIp: String,
     wizFeedback: String,
     onSaveWizIp: (String) -> Unit,
@@ -154,6 +163,7 @@ fun SettingsModalSheet(
     var apiKeyVisible by remember { mutableStateOf(false) }
     var userNameDraft by remember(preferences.userName) { mutableStateOf(preferences.userName) }
     var userNameSavedFeedback by remember { mutableStateOf(false) }
+    var cityDraft by remember(preferences.weatherCity) { mutableStateOf(preferences.weatherCity) }
     var wizIpDraft by remember(wizBulbIp) { mutableStateOf(wizBulbIp) }
     var rateDraft by remember(preferences.speechRate) { mutableFloatStateOf(preferences.speechRate) }
     var pitchDraft by remember(preferences.speechPitch) { mutableFloatStateOf(preferences.speechPitch) }
@@ -533,7 +543,7 @@ fun SettingsModalSheet(
                 label = stringResource(R.string.setting_voice_speed_title),
                 valueText = String.format(java.util.Locale.US, "%.2fx", rateDraft),
                 value = rateDraft,
-                valueRange = 0.8f..1.4f,
+                valueRange = 0.8f..1.3f,
                 onValueChange = { rateDraft = it },
                 onValueChangeFinished = { onSpeechRateChanged(rateDraft) },
                 testTag = "slider_voice_speed"
@@ -550,6 +560,162 @@ fun SettingsModalSheet(
                 onValueChangeFinished = { onSpeechPitchChanged(pitchDraft) },
                 testTag = "slider_voice_pitch"
             )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(ObsidianGlass)
+                    .border(0.75.dp, AmberRadiance.copy(alpha = 0.42f), RoundedCornerShape(14.dp))
+                    .clickable(onClick = onTestTamilVoice)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .testTag("test_tamil_voice_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = stringResource(R.string.test_tamil_voice_button),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = AmberChampagne
+                    )
+                )
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            // Voice Persona selector (Normal Pangu / Study Mentor / Mass Mode)
+            Text(
+                text = stringResource(R.string.setting_persona_title).uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    letterSpacing = 1.4.sp,
+                    color = TextWhisper
+                ),
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(50))
+                    .background(ObsidianGlass)
+                    .border(0.75.dp, ObsidianGlassBorder.copy(alpha = 0.5f), RoundedCornerShape(50))
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                PanguPersona.entries.forEach { persona ->
+                    val shortLabel = when (persona) {
+                        PanguPersona.NORMAL -> "Normal"
+                        PanguPersona.STUDY_MENTOR -> "Mentor"
+                        PanguPersona.MASS_MODE -> "Mass"
+                    }
+                    LanguageSegmentChip(
+                        label = shortLabel,
+                        selected = preferences.persona == persona,
+                        onClick = { onPersonaSelected(persona) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("persona_chip_${persona.id}")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            // Weather City setting (Open-Meteo keyless, zero GPS permissions)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Cloud,
+                    contentDescription = null,
+                    tint = Color(0xFF22D3EE),
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = stringResource(R.string.setting_weather_city_title).uppercase(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        letterSpacing = 1.4.sp,
+                        color = TextWhisper
+                    )
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.setting_weather_city_status, preferences.weatherCity),
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 11.5.sp,
+                    color = TextSecondary.copy(alpha = 0.72f)
+                )
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            val cityChanged = cityDraft.trim().isNotEmpty() && cityDraft.trim() != preferences.weatherCity.trim()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = cityDraft,
+                    onValueChange = { cityDraft = it },
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            text = stringResource(R.string.setting_weather_city_placeholder),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, color = TextWhisper)
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        keyboardController?.hide()
+                        onWeatherCitySaved(cityDraft)
+                    }),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color(0xFF22D3EE).copy(alpha = 0.75f),
+                        unfocusedBorderColor = ObsidianGlassBorder.copy(alpha = 0.6f),
+                        focusedContainerColor = ObsidianGlass,
+                        unfocusedContainerColor = ObsidianGlass,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        cursorColor = Color(0xFF22D3EE)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("weather_city_input")
+                )
+                Box(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (cityChanged) AmberRadiance.copy(alpha = 0.22f) else ObsidianGlass)
+                        .border(
+                            0.75.dp,
+                            if (cityChanged) AmberRadiance.copy(alpha = 0.6f) else ObsidianGlassBorder.copy(alpha = 0.4f),
+                            RoundedCornerShape(14.dp)
+                        )
+                        .clickable(enabled = cityChanged) {
+                            keyboardController?.hide()
+                            onWeatherCitySaved(cityDraft)
+                        }
+                        .padding(horizontal = 18.dp)
+                        .testTag("save_weather_city_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(R.string.wiz_save_action),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (cityChanged) AmberChampagne else TextWhisper
+                        )
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(22.dp))
 
@@ -602,6 +768,25 @@ fun SettingsModalSheet(
                 description = stringResource(R.string.settings_notes_row_desc, notesCount),
                 onClick = onOpenQuickNotes,
                 testTag = "settings_open_quick_notes"
+            )
+
+            HorizontalDivider(
+                color = Color.White.copy(alpha = 0.06f),
+                thickness = 0.75.dp,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+
+            val todayFormatted = if (todayExpenseTotal % 1.0 == 0.0) {
+                todayExpenseTotal.toInt().toString()
+            } else {
+                String.format(java.util.Locale.US, "%.0f", todayExpenseTotal)
+            }
+            VaultMenuRow(
+                icon = Icons.Outlined.AccountBalanceWallet,
+                title = stringResource(R.string.expenses_habits_title),
+                description = stringResource(R.string.settings_expenses_row_desc, todayFormatted),
+                onClick = onOpenExpensesHabits,
+                testTag = "settings_open_expenses_habits"
             )
 
             if (activeReminders.isNotEmpty()) {
