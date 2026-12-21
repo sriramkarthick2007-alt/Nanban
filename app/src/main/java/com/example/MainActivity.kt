@@ -73,6 +73,11 @@ class MainActivity : ComponentActivity() {
         assistantViewModel.refreshAudioRoute()
     }
 
+    override fun onResume() {
+        super.onResume()
+        assistantViewModel.refreshGreeting()
+    }
+
     private fun handleWakeLaunchIntent(intent: Intent?) {
         if (intent == null) return
 

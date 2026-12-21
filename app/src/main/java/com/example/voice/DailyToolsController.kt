@@ -156,29 +156,29 @@ object DailyToolsParser {
         batteryPercent: Int?,
         wizTurnedOn: Boolean
     ): String {
-        val name = resolveDisplayNameForLanguage(rawName, language)
+        val greeting = com.example.data.TimeGreeting.headline(language = language, rawUserName = rawName)
         val batteryStr = batteryPercent?.let { "$it%" }
         return when (language) {
             SpeechLanguage.TAMIL_IN -> buildString {
-                if (name.isNotEmpty()) append("காலை வணக்கம் $name! ") else append("காலை வணக்கம் பங்கு! ")
+                append("$greeting ")
                 if (timeLabel.isNotBlank()) append("இப்போ நேரம் $timeLabel. ")
                 if (batteryStr != null) append("பேட்டரி $batteryStr இருக்கு. ")
                 if (wizTurnedOn) append("ரூம் லைட்டும் ஆன் பண்ணிட்டேன்!")
-                else append("இன்னைக்கு சூப்பர் நாளா இருக்கட்டும்!")
+                else append("என்ன உதவி வேணும் சொல்லுங்க!")
             }.trim()
             SpeechLanguage.TANGLISH -> buildString {
-                if (name.isNotEmpty()) append("Kaalai vanakkam $name! ") else append("Kaalai vanakkam pangu! ")
+                append("$greeting ")
                 if (timeLabel.isNotBlank()) append("Time ippo $timeLabel. ")
                 if (batteryStr != null) append("Battery $batteryStr irukku. ")
                 if (wizTurnedOn) append("Room light-um on pannitten!")
-                else append("Have a great day!")
+                else append("Enna help venum sollunga!")
             }.trim()
             SpeechLanguage.ENGLISH_IN -> buildString {
-                if (name.isNotEmpty()) append("Good morning, $name! ") else append("Good morning! ")
+                append("$greeting ")
                 if (timeLabel.isNotBlank()) append("It's $timeLabel. ")
                 if (batteryStr != null) append("Battery is at $batteryStr. ")
                 if (wizTurnedOn) append("I also turned your room light on.")
-                else append("Hope you have a great day!")
+                else append("How can I help you?")
             }.trim()
         }
     }

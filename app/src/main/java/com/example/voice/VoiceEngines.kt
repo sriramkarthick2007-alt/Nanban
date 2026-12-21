@@ -2,7 +2,9 @@ package com.example.voice
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
@@ -73,14 +75,18 @@ class VoiceCuePlayer(context: Context) {
 
     fun playStartListeningCue() {
         performHaptic(durationMs = 28L, amplitude = 95, effectId = VibrationEffect.EFFECT_CLICK)
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (am?.ringerMode == AudioManager.RINGER_MODE_SILENT) return
         try {
-            toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 55)
+            toneGenerator?.startTone(ToneGenerator.TONE_PROP_ACK, 55)
         } catch (_: Exception) {
         }
     }
 
     fun playStopListeningCue() {
         performHaptic(durationMs = 18L, amplitude = 60, effectId = VibrationEffect.EFFECT_TICK)
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (am?.ringerMode == AudioManager.RINGER_MODE_SILENT) return
         try {
             toneGenerator?.startTone(ToneGenerator.TONE_PROP_ACK, 50)
         } catch (_: Exception) {
@@ -119,6 +125,80 @@ class VoiceCuePlayer(context: Context) {
         } catch (_: Exception) {
         }
         toneGenerator = null
+    }
+}
+
+/**
+ * Manages transient audio focus (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`) for Pangu's TTS and mic,
+ * automatically notifying callers to stop on `AUDIOFOCUS_LOSS` / `AUDIOFOCUS_LOSS_TRANSIENT`
+ * (e.g., incoming phone call) so Pangu never interrupts calls or blasts over headphone music.
+ */
+class PanguAudioFocusHelper(
+    context: Context,
+    private val onFocusLost: () -> Unit = {}
+) {
+    private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var focusRequest: AudioFocusRequest? = null
+    @Volatile
+    private var hasFocus = false
+
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                hasFocus = false
+                onFocusLost()
+            }
+        }
+    }
+
+    fun request(): Boolean {
+        val am = audioManager ?: return false
+        if (hasFocus) return true
+        val granted = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setOnAudioFocusChangeListener(focusChangeListener)
+                    .build()
+                    .also { focusRequest = it }
+                am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    focusChangeListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Audio focus request failed", e)
+            false
+        }
+        hasFocus = granted
+        return granted
+    }
+
+    fun abandon() {
+        val am = audioManager ?: return
+        if (!hasFocus) return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                focusRequest?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(focusChangeListener)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Audio focus abandon failed", e)
+        } finally {
+            hasFocus = false
+        }
     }
 }
 
@@ -309,6 +389,7 @@ class SpeechRecognitionManager(
             return
         }
 
+        micAudioFocus.request()
         val sr = SpeechRecognizer.createSpeechRecognizer(context)
         recognizer = sr
         sr.setRecognitionListener(object : RecognitionListener {
@@ -328,11 +409,13 @@ class SpeechRecognitionManager(
 
             override fun onEndOfSpeech() {
                 onRmsNormalized(0f)
+                micAudioFocus.abandon()
                 onSpeechEnded()
             }
 
             override fun onError(error: Int) {
                 onRmsNormalized(0f)
+                micAudioFocus.abandon()
                 Log.w(TAG, "SpeechRecognizer error=$error locale=${forceLocaleOverride ?: language.sttLocaleTag} lastPartial='$lastPartialText'")
 
                 if (deliveredFinal) return
@@ -411,6 +494,7 @@ class SpeechRecognitionManager(
 
             override fun onResults(results: Bundle?) {
                 onRmsNormalized(0f)
+                micAudioFocus.abandon()
                 if (deliveredFinal) return
                 val candidates = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -502,6 +586,10 @@ class SpeechRecognitionManager(
             SpeechLanguage.ENGLISH_IN -> en
         }
 
+    private val micAudioFocus = PanguAudioFocusHelper(context) {
+        stop()
+    }
+
     fun stop() {
         recognizer?.let {
             try {
@@ -512,6 +600,7 @@ class SpeechRecognitionManager(
             }
         }
         recognizer = null
+        micAudioFocus.abandon()
         onRmsNormalized(0f)
     }
 }
@@ -522,6 +611,10 @@ class TextToSpeechManager(
     private val onSpeechPulse: (Float) -> Unit = {}
 ) : TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = TextToSpeech(context.applicationContext, this)
+    private val ttsAudioFocus = PanguAudioFocusHelper(context) {
+        Log.i(TAG, "Audio focus lost (call/interruption) — stopping TTS immediately")
+        stop()
+    }
     private var isReady = false
     private var pendingUtterance: Pair<String, SpeechLanguage>? = null
     private var configuredLanguage: SpeechLanguage? = null
@@ -545,17 +638,20 @@ class TextToSpeechManager(
                 }
 
                 override fun onDone(utteranceId: String?) {
+                    ttsAudioFocus.abandon()
                     onSpeechPulse(0f)
                     onSpeakingChanged(false)
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
+                    ttsAudioFocus.abandon()
                     onSpeechPulse(0f)
                     onSpeakingChanged(false)
                 }
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
+                    ttsAudioFocus.abandon()
                     onSpeechPulse(0f)
                     onSpeakingChanged(false)
                 }
@@ -611,6 +707,7 @@ class TextToSpeechManager(
 
         val engine = tts ?: return
         applyLanguage(language)
+        ttsAudioFocus.request()
 
         val utteranceId = UUID.randomUUID().toString()
         engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
@@ -623,6 +720,7 @@ class TextToSpeechManager(
         } catch (e: Exception) {
             Log.w(TAG, "Error stopping TTS", e)
         }
+        ttsAudioFocus.abandon()
         onSpeechPulse(0f)
         onSpeakingChanged(false)
     }

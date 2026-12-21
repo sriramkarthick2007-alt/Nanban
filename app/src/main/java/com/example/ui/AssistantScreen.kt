@@ -1,9 +1,11 @@
 package com.example.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -58,6 +60,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -82,6 +85,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.SpeechLanguage
+import com.example.data.TimeGreeting
 import com.example.ui.components.AuroraMercuryRing
 import com.example.ui.components.DailyBriefCard
 import com.example.ui.components.DebugRouterPill
@@ -115,6 +119,22 @@ fun AssistantScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+
+    // Keep screen awake ONLY while Pangu is actively Listening, Thinking, or Speaking.
+    val shouldKeepScreenOn = state.orbMode == OrbMode.LISTENING ||
+        state.orbMode == OrbMode.THINKING ||
+        state.orbMode == OrbMode.SPEAKING
+    DisposableEffect(context, shouldKeepScreenOn) {
+        val window = (context as? Activity)?.window
+        if (shouldKeepScreenOn) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
 
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -571,12 +591,11 @@ fun AssistantScreen(
                         OrbMode.THINKING -> stringResource(R.string.status_state_thinking)
                         OrbMode.SPEAKING -> stringResource(R.string.status_state_speaking)
                         OrbMode.IDLE, OrbMode.ERROR -> {
-                            val cleanName = state.preferences.userName.trim()
-                            if (cleanName.isNotEmpty()) {
-                                stringResource(R.string.greeting_title_named, cleanName)
-                            } else {
-                                stringResource(R.string.greeting_title)
-                            }
+                            TimeGreeting.headerTitle(
+                                hourOfDay = state.currentHourOfDay,
+                                language = state.preferences.speechLanguage,
+                                rawUserName = state.preferences.userName
+                            )
                         }
                     }
 

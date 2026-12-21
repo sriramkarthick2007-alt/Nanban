@@ -217,11 +217,10 @@ object NotificationStore {
     ): String {
         val hasRealNotifications = summary.totalCount > 0
         val allowDetailed = !privacyModeEnabled || earphonesConnected
-        val nameTa = resolveDisplayNameForLanguage(userName, SpeechLanguage.TAMIL_IN)
-        val nameLatin = resolveDisplayNameForLanguage(userName, SpeechLanguage.TANGLISH)
-        val greetTa = if (nameTa.isNotEmpty()) "காலை வணக்கம் $nameTa!" else "காலை வணக்கம்!"
-        val greetTanglish = if (nameLatin.isNotEmpty()) "Kaalai vanakkam $nameLatin!" else "Kaalai vanakkam!"
-        val greetEn = if (nameLatin.isNotEmpty()) "Good morning, $nameLatin!" else "Good morning!"
+        val hourNow = com.example.data.TimeGreeting.currentHour()
+        val greetTa = com.example.data.TimeGreeting.headline(hourNow, SpeechLanguage.TAMIL_IN, userName)
+        val greetTanglish = com.example.data.TimeGreeting.headline(hourNow, SpeechLanguage.TANGLISH, userName)
+        val greetEn = com.example.data.TimeGreeting.headline(hourNow, SpeechLanguage.ENGLISH_IN, userName)
         val timeTa = if (nowTimeLabel.isNotBlank()) " இப்போ நேரம் $nowTimeLabel." else ""
         val timeTanglish = if (nowTimeLabel.isNotBlank()) " Ippo time $nowTimeLabel." else ""
         val timeEn = if (nowTimeLabel.isNotBlank()) " It's $nowTimeLabel." else ""
@@ -232,11 +231,11 @@ object NotificationStore {
         if (!includeNotifications) {
             return when (language) {
                 SpeechLanguage.TAMIL_IN ->
-                    "$greetTa$timeTa$batteryTa அமைதியான காலைக்காக மெசேஜ் அலர்ட் ஆஃப் பண்ணியிருக்கு."
+                    "$greetTa$timeTa$batteryTa மெசேஜ் அலர்ட் இப்போ ஆஃப் பண்ணியிருக்கு."
                 SpeechLanguage.TANGLISH ->
-                    "$greetTanglish$timeTanglish$batteryTanglish Peaceful morning-kaga notifications mute panniruken."
+                    "$greetTanglish$timeTanglish$batteryTanglish Notifications ippo mute panniruken."
                 SpeechLanguage.ENGLISH_IN ->
-                    "$greetEn$timeEn$batteryEn Notifications are muted for a quiet start."
+                    "$greetEn$timeEn$batteryEn Notifications are currently muted."
             }
         }
 

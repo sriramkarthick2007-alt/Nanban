@@ -37,6 +37,7 @@ import com.example.data.PanguPersona
 import com.example.data.QuickNotesStore
 import com.example.data.RoutedCommand
 import com.example.data.SpeechLanguage
+import com.example.data.TimeGreeting
 import com.example.data.VaultNoteEntry
 import com.example.data.VaultNotesCommand
 import com.example.data.VaultNotesParser
@@ -153,7 +154,8 @@ data class AssistantUiState(
     val showHistoryModal: Boolean = false,
     val showDailyBrief: Boolean = false,
     val dailyBriefData: DailyBriefUiData = DailyBriefUiData(),
-    val speakingEntryId: String? = null
+    val speakingEntryId: String? = null,
+    val currentHourOfDay: Int = TimeGreeting.currentHour()
 )
 
 class AssistantViewModel(application: Application) : AndroidViewModel(application) {
@@ -292,8 +294,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     private val speechManager = SpeechRecognitionManager(
         context = application,
         onReady = {
-            // Haptic-only once the mic is open so the beep never bleeds into the recording.
-            cuePlayer.playStartListeningHapticOnly()
+            cuePlayer.playStartListeningCue()
             _uiState.update {
                 it.copy(
                     orbMode = OrbMode.LISTENING,
@@ -825,23 +826,15 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         val language = _uiState.value.preferences.speechLanguage
-        val displayName = resolveDisplayNameForLanguage(cleanName, language)
+        val greetingHead = TimeGreeting.headline(
+            hourOfDay = TimeGreeting.currentHour(),
+            language = language,
+            rawUserName = cleanName
+        )
         val welcomeSpeech = when (language) {
-            SpeechLanguage.TAMIL_IN -> if (displayName.isNotEmpty()) {
-                app.getString(R.string.welcome_tts_named_ta, displayName)
-            } else {
-                app.getString(R.string.welcome_tts_ta)
-            }
-            SpeechLanguage.TANGLISH -> if (displayName.isNotEmpty()) {
-                app.getString(R.string.welcome_tts_named_tanglish, displayName)
-            } else {
-                app.getString(R.string.welcome_tts_tanglish)
-            }
-            SpeechLanguage.ENGLISH_IN -> if (displayName.isNotEmpty()) {
-                app.getString(R.string.welcome_tts_named_en, displayName)
-            } else {
-                app.getString(R.string.welcome_tts_en)
-            }
+            SpeechLanguage.TAMIL_IN -> "$greetingHead சொல்லுங்க, என்ன உதவி வேணும்?"
+            SpeechLanguage.TANGLISH -> "$greetingHead Sollunga, enna help venum?"
+            SpeechLanguage.ENGLISH_IN -> "$greetingHead How can I help you?"
         }
 
         _uiState.update { state ->
@@ -1193,6 +1186,27 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         speakRespectingPrivacy(entry.text, _uiState.value.preferences)
     }
 
+    fun refreshGreeting() {
+        val hour = TimeGreeting.currentHour()
+        _uiState.update { state ->
+            val updatedBrief = if (state.showDailyBrief) {
+                state.dailyBriefData.copy(
+                    greeting = TimeGreeting.headline(
+                        hourOfDay = hour,
+                        language = state.preferences.speechLanguage,
+                        rawUserName = state.preferences.userName
+                    )
+                )
+            } else {
+                state.dailyBriefData
+            }
+            state.copy(
+                currentHourOfDay = hour,
+                dailyBriefData = updatedBrief
+            )
+        }
+    }
+
     fun triggerDailyBrief(speak: Boolean = true) {
         val app = getApplication<Application>()
         val prefs = _uiState.value.preferences
@@ -1200,14 +1214,15 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         val battery = NotificationStore.readBatteryPercent(app)
         val reminders = reminderManager.getActiveReminders()
         val notes = quickNotesStore.loadAll()
-        val cleanName = prefs.userName.trim()
-        val greeting = when (prefs.speechLanguage) {
-            SpeechLanguage.TAMIL_IN -> if (cleanName.isNotEmpty()) "வணக்கம் $cleanName!" else "வணக்கம் பங்கு!"
-            SpeechLanguage.TANGLISH -> if (cleanName.isNotEmpty()) "Vanakkam $cleanName!" else "Vanakkam pangu!"
-            SpeechLanguage.ENGLISH_IN -> if (cleanName.isNotEmpty()) "Good morning, $cleanName!" else "Good morning!"
-        }
+        val hour = TimeGreeting.currentHour()
+        val greeting = TimeGreeting.headline(
+            hourOfDay = hour,
+            language = prefs.speechLanguage,
+            rawUserName = prefs.userName
+        )
         _uiState.update {
             it.copy(
+                currentHourOfDay = hour,
                 showDailyBrief = true,
                 dailyBriefData = DailyBriefUiData(
                     greeting = greeting,

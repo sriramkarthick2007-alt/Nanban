@@ -14,6 +14,7 @@ import java.net.SocketTimeoutException
 private const val TAG = "WiZController"
 private const val WIZ_UDP_PORT = 38899
 private const val WIZ_TIMEOUT_MS = 1500
+private const val WIZ_BROADCAST_IP = "255.255.255.255"
 private const val WIZ_PREFS_NAME = "pangu_wiz_prefs"
 private const val KEY_WIZ_BULB_IP = "wiz_bulb_ip"
 
@@ -110,7 +111,15 @@ class WiZController(context: Context) {
             put("method", "setState")
             put("params", params)
         }
-        val result = sendUdpJson(ip, payload.toString())
+        val json = payload.toString()
+        var result = sendUdpJson(ip, json, isBroadcast = false)
+        if (result !is WiZResult.Success) {
+            Log.i(TAG, "Direct WiZ IP ($ip) failed; falling back to UDP broadcast $WIZ_BROADCAST_IP:$WIZ_UDP_PORT")
+            val broadcastResult = sendUdpJson(WIZ_BROADCAST_IP, json, isBroadcast = true)
+            if (broadcastResult is WiZResult.Success) {
+                result = broadcastResult
+            }
+        }
         if (result is WiZResult.Success) {
             lastKnownOnState = command !is WiZCommand.TurnOff
         }
@@ -162,11 +171,20 @@ class WiZController(context: Context) {
         }
     }
 
-    private suspend fun sendUdpJson(ip: String, jsonPayload: String): WiZResult =
+    private suspend fun sendUdpJson(
+        ip: String,
+        jsonPayload: String,
+        isBroadcast: Boolean = false
+    ): WiZResult =
         withContext(Dispatchers.IO) {
             var socket: DatagramSocket? = null
             try {
-                socket = DatagramSocket().apply { soTimeout = WIZ_TIMEOUT_MS }
+                socket = DatagramSocket().apply {
+                    soTimeout = WIZ_TIMEOUT_MS
+                    if (isBroadcast) {
+                        broadcast = true
+                    }
+                }
                 val address = InetAddress.getByName(ip)
                 val bytes = jsonPayload.toByteArray(Charsets.UTF_8)
                 val sendPacket = DatagramPacket(bytes, bytes.size, address, WIZ_UDP_PORT)
@@ -176,7 +194,8 @@ class WiZController(context: Context) {
                 val recvPacket = DatagramPacket(recvBuf, recvBuf.size)
                 socket.receive(recvPacket)
                 val responseText = String(recvPacket.data, 0, recvPacket.length, Charsets.UTF_8)
-                Log.d(TAG, "WiZ ($ip) reply: $responseText")
+                val sourceIp = recvPacket.address?.hostAddress ?: ip
+                Log.d(TAG, "WiZ ($sourceIp, broadcast=$isBroadcast) reply: $responseText")
                 val ok = try {
                     val obj = JSONObject(responseText)
                     obj.optJSONObject("result")?.optBoolean("success", true) ?: !obj.has("error")
@@ -184,14 +203,14 @@ class WiZController(context: Context) {
                     true
                 }
                 if (ok) {
-                    WiZResult.Success(stateOn = null, detail = "OK")
+                    WiZResult.Success(stateOn = null, detail = if (isBroadcast) "Broadcast OK" else "OK")
                 } else {
                     WiZResult.Failed("Bulb rejected command")
                 }
             } catch (_: SocketTimeoutException) {
                 WiZResult.Failed("No response from $ip:$WIZ_UDP_PORT")
             } catch (e: Exception) {
-                Log.w(TAG, "UDP send failed for $ip", e)
+                Log.w(TAG, "UDP send failed for $ip (broadcast=$isBroadcast)", e)
                 WiZResult.Failed(e.localizedMessage ?: "Network error")
             } finally {
                 try {
