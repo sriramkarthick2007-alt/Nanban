@@ -1,0 +1,1296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#040407" />
+  <title>Mapla</title>
+  <style>
+    :root {
+      --bg: #040407;
+      --surface: rgba(255, 255, 255, 0.06);
+      --border: rgba(255, 255, 255, 0.12);
+      --text: #f4f6fb;
+      --muted: rgba(244, 246, 251, 0.56);
+      --whisper: rgba(244, 246, 251, 0.36);
+      --cyan: #22e4ff;
+      --indigo: #6366f1;
+      --purple: #a855f7;
+      --rose: #fb7185;
+      --emerald: #34d399;
+      color-scheme: dark;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Tamil", sans-serif;
+      user-select: none;
+    }
+
+    .app {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      height: 100dvh;
+      padding: max(18px, env(safe-area-inset-top)) 24px max(26px, env(safe-area-inset-bottom));
+      background:
+        radial-gradient(circle at 50% 42%, rgba(34, 228, 255, 0.08), transparent 44%),
+        radial-gradient(circle at 50% 58%, rgba(168, 85, 247, 0.09), transparent 48%),
+        var(--bg);
+    }
+
+    /* Minimal Top Bar */
+    .topbar {
+      width: 100%;
+      max-width: 520px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      z-index: 2;
+    }
+
+    .brand {
+      font-size: 13px;
+      font-weight: 500;
+      letter-spacing: 0.22em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    .lang-toggle {
+      display: inline-flex;
+      padding: 3px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(12px);
+    }
+
+    .lang-btn {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 6px 12px;
+      min-height: 32px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.22s ease, color 0.22s ease;
+    }
+
+    .lang-btn.active {
+      background: linear-gradient(135deg, var(--cyan), var(--purple));
+      color: #05060a;
+      font-weight: 600;
+    }
+
+    /* Hero Stage */
+    .stage {
+      flex: 1;
+      width: 100%;
+      max-width: 460px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 28px;
+    }
+
+    .orb-button {
+      position: relative;
+      width: min(56vw, 240px);
+      height: min(56vw, 240px);
+      padding: 0;
+      border: 0;
+      border-radius: 999px;
+      background: transparent;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      outline: none;
+    }
+
+    .orb-halo {
+      position: absolute;
+      inset: -16%;
+      border-radius: 999px;
+      background: conic-gradient(from 0deg, rgba(34, 228, 255, 0.34), rgba(99, 102, 241, 0.14), rgba(168, 85, 247, 0.34), rgba(34, 228, 255, 0.34));
+      filter: blur(28px);
+      opacity: 0.72;
+      animation: slowSpin 14s linear infinite;
+      transition: opacity 0.35s ease, transform 0.35s ease, filter 0.35s ease;
+    }
+
+    .orb-ring {
+      position: absolute;
+      inset: -8%;
+      border-radius: 999px;
+      border: 1.5px solid rgba(34, 228, 255, 0.32);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .orb-ring.ring-2 {
+      border-color: rgba(168, 85, 247, 0.28);
+    }
+
+    .orb-core {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      border-radius: 999px;
+      background:
+        radial-gradient(circle at 34% 28%, rgba(255, 255, 255, 0.48), transparent 34%),
+        radial-gradient(circle at 28% 36%, var(--cyan), var(--indigo) 46%, var(--purple) 78%, #101222 100%);
+      box-shadow:
+        inset 0 0 38px rgba(255, 255, 255, 0.22),
+        0 0 42px rgba(34, 228, 255, 0.26),
+        0 0 84px rgba(168, 85, 247, 0.24);
+      animation: idleBreath 4.6s ease-in-out infinite;
+      transition: box-shadow 0.3s ease, filter 0.3s ease;
+      overflow: hidden;
+    }
+
+    .orb-core::after {
+      content: "";
+      position: absolute;
+      inset: -25%;
+      background: conic-gradient(from 90deg, transparent 0%, rgba(255, 255, 255, 0.22) 18%, transparent 38%, rgba(34, 228, 255, 0.25) 62%, transparent 82%);
+      mix-blend-mode: screen;
+      opacity: 0.4;
+      animation: slowSpin 11s linear infinite;
+    }
+
+    /* State: Listening */
+    .orb-button[data-state="listening"] .orb-core {
+      animation: listenPulse 1.05s ease-in-out infinite;
+      box-shadow:
+        inset 0 0 44px rgba(255, 255, 255, 0.35),
+        0 0 58px rgba(34, 228, 255, 0.56),
+        0 0 104px rgba(168, 85, 247, 0.32);
+    }
+
+    .orb-button[data-state="listening"] .orb-ring {
+      animation: rippleOut 1.8s ease-out infinite;
+    }
+
+    .orb-button[data-state="listening"] .orb-ring.ring-2 {
+      animation-delay: 0.9s;
+    }
+
+    /* State: Thinking */
+    .orb-button[data-state="thinking"] .orb-halo {
+      animation: fastSpin 1.8s linear infinite;
+      opacity: 0.95;
+      filter: blur(22px);
+    }
+
+    .orb-button[data-state="thinking"] .orb-core {
+      animation: thinkSpin 2.4s linear infinite;
+      box-shadow:
+        inset 0 0 40px rgba(255, 255, 255, 0.32),
+        0 0 48px rgba(99, 102, 241, 0.52),
+        0 0 92px rgba(168, 85, 247, 0.42);
+    }
+
+    /* State: Speaking */
+    .orb-button[data-state="speaking"] .orb-core {
+      animation: speakWave 0.68s ease-in-out infinite alternate;
+      box-shadow:
+        inset 0 0 48px rgba(255, 255, 255, 0.42),
+        0 0 64px rgba(168, 85, 247, 0.58),
+        0 0 110px rgba(34, 228, 255, 0.42);
+    }
+
+    .orb-button[data-state="speaking"] .orb-ring {
+      border-color: rgba(168, 85, 247, 0.42);
+      animation: rippleOut 1.4s ease-out infinite;
+    }
+
+    .orb-button[data-state="speaking"] .orb-ring.ring-2 {
+      animation-delay: 0.7s;
+    }
+
+    .orb-button[data-state="muted"] .orb-core {
+      filter: grayscale(0.75) brightness(0.6);
+      animation: none;
+    }
+
+    .orb-button[data-state="muted"] .orb-halo {
+      opacity: 0.2;
+    }
+
+    @keyframes idleBreath {
+      0%, 100% { transform: scale(0.95); }
+      50% { transform: scale(1.03); }
+    }
+
+    @keyframes listenPulse {
+      0%, 100% { transform: scale(0.99); }
+      50% { transform: scale(1.09); }
+    }
+
+    @keyframes speakWave {
+      0% { transform: scale(0.97); }
+      100% { transform: scale(1.08); }
+    }
+
+    @keyframes thinkSpin {
+      0% { transform: scale(0.98) rotate(0deg); }
+      50% { transform: scale(1.04) rotate(180deg); }
+      100% { transform: scale(0.98) rotate(360deg); }
+    }
+
+    @keyframes slowSpin {
+      to { transform: rotate(360deg); }
+    }
+
+    @keyframes fastSpin {
+      to { transform: rotate(360deg); }
+    }
+
+    @keyframes rippleOut {
+      0% { transform: scale(0.96); opacity: 0.7; }
+      100% { transform: scale(1.38); opacity: 0; }
+    }
+
+    /* Live 1-2 line captions only */
+    .captions {
+      width: 100%;
+      min-height: 92px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 8px;
+    }
+
+    .state-label {
+      font-size: 11px;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      color: var(--cyan);
+      opacity: 0.9;
+    }
+
+    .user-line {
+      margin: 0;
+      max-width: 92%;
+      font-size: 13.5px;
+      line-height: 1.4;
+      color: var(--muted);
+      display: -webkit-box;
+      -webkit-line-clamp: 1;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      min-height: 1.2em;
+    }
+
+    .reply-line {
+      margin: 0;
+      max-width: 96%;
+      font-size: 17px;
+      font-weight: 500;
+      line-height: 1.45;
+      color: var(--text);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .reply-line[data-short="true"] {
+      -webkit-line-clamp: 1;
+    }
+
+    .action-slot {
+      min-height: 44px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .wa-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 20px;
+      min-height: 44px;
+      border-radius: 999px;
+      background: rgba(52, 211, 153, 0.16);
+      border: 1px solid rgba(52, 211, 153, 0.5);
+      color: #a7f3d0;
+      text-decoration: none;
+      font-size: 13.5px;
+      font-weight: 600;
+      backdrop-filter: blur(10px);
+      transition: transform 0.18s ease, background 0.18s ease;
+    }
+
+    .wa-btn:active {
+      transform: scale(0.96);
+    }
+
+    /* Bottom Mute / Stop control */
+    .bottombar {
+      width: 100%;
+      max-width: 520px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      z-index: 2;
+    }
+
+    .mute-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      min-width: 156px;
+      min-height: 50px;
+      padding: 0 24px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13.5px;
+      font-weight: 500;
+      letter-spacing: 0.02em;
+      cursor: pointer;
+      backdrop-filter: blur(14px);
+      transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.15s ease;
+    }
+
+    .mute-btn:active {
+      transform: scale(0.96);
+    }
+
+    .mute-btn.muted {
+      border-color: rgba(251, 113, 133, 0.45);
+      background: rgba(251, 113, 133, 0.14);
+      color: #fecdd3;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--cyan);
+      box-shadow: 0 0 10px var(--cyan);
+    }
+
+    .mute-btn.muted .dot {
+      background: var(--rose);
+      box-shadow: 0 0 10px var(--rose);
+    }
+
+    .browser-note {
+      margin: 0;
+      font-size: 11px;
+      color: var(--whisper);
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header class="topbar">
+      <div class="brand">Mapla</div>
+      <div class="lang-toggle" role="group" aria-label="Language">
+        <button id="langTanglish" class="lang-btn active" type="button">Tanglish</button>
+        <button id="langTamil" class="lang-btn" type="button">தமிழ்</button>
+      </div>
+    </header>
+
+    <section class="stage">
+      <button id="orbBtn" class="orb-button" type="button" data-state="idle" aria-label="Tap to talk or interrupt">
+        <span class="orb-halo"></span>
+        <span class="orb-ring"></span>
+        <span class="orb-ring ring-2"></span>
+        <span class="orb-core"></span>
+      </button>
+
+      <div class="captions" aria-live="polite">
+        <div id="stateLabel" class="state-label">Tap orb to begin</div>
+        <p id="userLine" class="user-line"></p>
+        <p id="replyLine" class="reply-line">Kaalai vanakkam Mapla!</p>
+      </div>
+
+      <div id="actionSlot" class="action-slot"></div>
+    </section>
+
+    <footer class="bottombar">
+      <button id="muteStopBtn" class="mute-btn" type="button" aria-label="Mute or Stop">
+        <span class="dot"></span>
+        <span id="muteStopText">Stop / Mute</span>
+      </button>
+      <p id="browserNote" class="browser-note"></p>
+    </footer>
+  </main>
+
+  <script>
+    (() => {
+      const STORAGE_REMINDERS = 'mapla_voice_reminders_v1';
+      const STORAGE_LANG = 'mapla_voice_lang_v1';
+      const STORAGE_RATE = 'mapla_voice_rate_v1';
+      const STORAGE_SHORT = 'mapla_voice_short_v1';
+
+      const MIN_RATE = 0.7;
+      const MAX_RATE = 1.5;
+      const RATE_STEP = 0.15;
+      const MAX_MEMORY_TURNS = 3;
+
+      const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+      const COPY = {
+        tanglish: {
+          idle: 'Tap orb to begin',
+          listening: 'Listening…',
+          thinking: 'Thinking…',
+          speaking: 'Speaking • Tap orb to interrupt',
+          muted: 'Muted • Tap orb to resume',
+          stopLabel: 'Stop / Mute',
+          resumeLabel: 'Resume Voice',
+          waButton: 'Open WhatsApp Draft',
+          waSpoken: 'WhatsApp draft ready mapla!',
+          noSpeech: 'Use Chrome on Android or Desktop for voice.',
+          savedPrefix: 'Done mapla, nyabagam vachikitten: ',
+          noReminders: 'Ippo endha reminder-um illa mapla.',
+          readReminders: (list) => `Unnoda reminders: ${list}.`,
+          goodNightEmpty: (greet) => `${greet} Endha pending reminder-um illa. Nalla thoongu mapla!`,
+          goodNightWithItems: (greet, count, first) =>
+            `${greet} Unakku ${count} reminders save aagi irukku. First: ${first}. Nalla thoongu mapla!`,
+          stoppedMsg: 'Seri mapla, silent-ah irukken.',
+          interruptedLine: 'Stopped. Listening again…',
+          speedFaster: (r) => `Speed ethitten mapla, ippo ${r}x.`,
+          speedSlower: (r) => `Speed koraichitten mapla, ippo ${r}x.`,
+          speedNormal: 'Normal 1.0x speed-kku maathitten mapla.',
+          speedMax: (r) => `Idhu thaan max speed (${r}x) mapla.`,
+          speedMin: (r) => `Idhu thaan slow-est speed (${r}x) mapla.`,
+          shortOn: 'Short mode ON — one-line-la solren.',
+          shortOff: 'Normal mode ON — full-a solren.',
+          nothingToRepeat: 'Innum edhuvum sollala mapla.',
+          deletedReminder: (item) => `Delete pannitten mapla: ${item}.`,
+          noContext: 'Munnadi edhuvum pesala mapla. Sollunga enna venum?',
+          recapPrefix: (items) => `Last pesunadhu: ${items}.`,
+          dateFollowUp: (d, t) => `Innaikku ${d}. Ippo time ${t} mapla.`,
+          fallback: 'Purila mapla, innoru thadava sollunga. WhatsApp, remember, illa reminders try pannunga.',
+          timeReply: (t) => `Ippo time ${t} mapla.`
+        },
+        tamil: {
+          idle: 'பேச வட்டத்தை தட்டுங்க',
+          listening: 'கேட்குறேன்…',
+          thinking: 'யோசிக்கிறேன்…',
+          speaking: 'பேசுறேன் • நிறுத்த தட்டுங்க',
+          muted: 'மியூட் • தொடர தட்டுங்க',
+          stopLabel: 'நிறுத்து / மியூட்',
+          resumeLabel: 'மீண்டும் பேசு',
+          waButton: 'WhatsApp டிராஃப்ட் திறக்க',
+          waSpoken: 'WhatsApp draft ready மாப்ள!',
+          noSpeech: 'குரல் வசதிக்கு Chrome பிரவுசரை பயன்படுத்துங்க.',
+          savedPrefix: 'சரி மாப்ள, நினைவில் வைத்துக்கிட்டேன்: ',
+          noReminders: 'இப்போ எந்த ரிமைண்டரும் இல்லை மாப்ள.',
+          readReminders: (list) => `உங்கள் ரிமைண்டர்ஸ்: ${list}.`,
+          goodNightEmpty: (greet) => `${greet} எந்த ரிமைண்டரும் இல்லை. நல்லா தூங்குங்க மாப்ள!`,
+          goodNightWithItems: (greet, count, first) =>
+            `${greet} உங்களுக்கு ${count} ரிமைண்டர்ஸ் இருக்கு. முதல்ல: ${first}. நல்லா தூங்குங்க மாப்ள!`,
+          stoppedMsg: 'சரி மாப்ள, அமைதியா இருக்கேன்.',
+          interruptedLine: 'நிறுத்திட்டேன். மீண்டும் கேட்குறேன்…',
+          speedFaster: (r) => `வேகத்தை கூட்டிட்டேன் மாப்ள, இப்போ ${r}x.`,
+          speedSlower: (r) => `வேகத்தை குறைச்சிட்டேன் மாப்ள, இப்போ ${r}x.`,
+          speedNormal: 'சாதாரண 1.0x வேகத்திற்கு மாற்றிட்டேன் மாப்ள.',
+          speedMax: (r) => `இதுவே அதிகபட்ச வேகம் (${r}x) மாப்ள.`,
+          speedMin: (r) => `இதுவே குறைந்தபட்ச வேகம் (${r}x) மாப்ள.`,
+          shortOn: 'சுருக்க மோடு ON — ஒரு வரியில் சொல்றேன்.',
+          shortOff: 'சாதாரண மோடு ON — முழுசா சொல்றேன்.',
+          nothingToRepeat: 'இன்னும் எதுவும் சொல்லல மாப்ள.',
+          deletedReminder: (item) => `நீக்கிட்டேன் மாப்ள: ${item}.`,
+          noContext: 'முன்னாடி எதுவும் பேசல மாப்ள. சொல்லுங்க என்ன வேணும்?',
+          recapPrefix: (items) => `கடைசியா பேசினது: ${items}.`,
+          dateFollowUp: (d, t) => `இன்னைக்கு ${d}. இப்போ நேரம் ${t} மாப்ள.`,
+          fallback: 'புரியல மாப்ள, மறுபடியும் சொல்லுங்க. WhatsApp, நினைவில் வை, அல்லது ரிமைண்டர்ஸ் கேட்கலாம்.',
+          timeReply: (t) => `இப்போ நேரம் ${t} மாப்ள.`
+        }
+      };
+
+      const orbBtn = document.getElementById('orbBtn');
+      const stateLabel = document.getElementById('stateLabel');
+      const userLine = document.getElementById('userLine');
+      const replyLine = document.getElementById('replyLine');
+      const actionSlot = document.getElementById('actionSlot');
+      const muteStopBtn = document.getElementById('muteStopBtn');
+      const muteStopText = document.getElementById('muteStopText');
+      const browserNote = document.getElementById('browserNote');
+      const langTanglishBtn = document.getElementById('langTanglish');
+      const langTamilBtn = document.getElementById('langTamil');
+
+      let lang = localStorage.getItem(STORAGE_LANG) === 'tamil' ? 'tamil' : 'tanglish';
+      let speechRate = (() => {
+        const saved = parseFloat(localStorage.getItem(STORAGE_RATE));
+        return Number.isFinite(saved) ? Math.min(MAX_RATE, Math.max(MIN_RATE, saved)) : 1.0;
+      })();
+      let shortMode = localStorage.getItem(STORAGE_SHORT) === 'true';
+      let mode = 'idle'; // idle | listening | thinking | speaking | muted
+      let hasGreeted = false;
+      let autoLoop = false;
+      let isMuted = false;
+      let micPrimed = false;
+      let recognition = null;
+      let cachedVoices = [];
+      let loopTimer = null;
+      let restartTimer = null;
+      let ttsWatchdog = null;
+      let lastReply = '';
+      // Keep the last 3 voice turns in memory for follow-up context.
+      let turnMemory = [];
+
+      function getGreeting(targetLang = lang) {
+        const hour = new Date().getHours();
+        if (hour >= 5 && hour <= 11) {
+          return targetLang === 'tamil' ? 'காலை வணக்கம் மாப்ள!' : 'Kaalai vanakkam Mapla!';
+        }
+        if (hour >= 12 && hour <= 16) {
+          return targetLang === 'tamil' ? 'மதிய வணக்கம் மாப்ள!' : 'Mathiya vanakkam Mapla!';
+        }
+        if (hour >= 17 && hour <= 20) {
+          return targetLang === 'tamil' ? 'மாலை வணக்கம் மாப்ள!' : 'Maalai vanakkam Mapla!';
+        }
+        return targetLang === 'tamil' ? 'இரவு வணக்கம் மாப்ள!' : 'Iravu vanakkam Mapla!';
+      }
+
+      function loadReminders() {
+        try {
+          const arr = JSON.parse(localStorage.getItem(STORAGE_REMINDERS) || '[]');
+          return Array.isArray(arr) ? arr : [];
+        } catch {
+          return [];
+        }
+      }
+
+      function saveReminders(arr) {
+        localStorage.setItem(STORAGE_REMINDERS, JSON.stringify(arr.slice(0, 40)));
+      }
+
+      function refreshVoices() {
+        if ('speechSynthesis' in window) {
+          cachedVoices = window.speechSynthesis.getVoices() || [];
+        }
+      }
+
+      if ('speechSynthesis' in window) {
+        refreshVoices();
+        window.speechSynthesis.onvoiceschanged = refreshVoices;
+      }
+
+      function pickVoice() {
+        if (!cachedVoices.length) refreshVoices();
+        const findLocal = (fn) => cachedVoices.find((v) => fn(v) && v.localService) || cachedVoices.find(fn);
+        if (lang === 'tamil') {
+          return findLocal((v) => /ta[-_]?in/i.test(v.lang)) ||
+                 findLocal((v) => /^ta/i.test(v.lang)) ||
+                 findLocal((v) => /en[-_]?in/i.test(v.lang)) || null;
+        }
+        return findLocal((v) => /en[-_]?in/i.test(v.lang)) ||
+               findLocal((v) => /ta[-_]?in/i.test(v.lang)) ||
+               cachedVoices.find((v) => /en/i.test(v.lang)) || null;
+      }
+
+      function showMicNote(message) {
+        browserNote.textContent = message;
+      }
+
+      function describeMicError(errorCode) {
+        const isTa = lang === 'tamil';
+        switch (errorCode) {
+          case 'not-allowed':
+          case 'service-not-allowed':
+            return isTa
+              ? 'மைக் அனுமதி (permission) மறுக்கப்பட்டுள்ளது. Browser lock icon -> Microphone -> Allow கொடுங்க.'
+              : 'Mic permission block aagi irukku. Browser lock icon -> Microphone -> Allow kudunga.';
+          case 'audio-capture':
+            return isTa
+              ? 'மைக் கிடைக்கவில்லை. வேற ஆப் மைக் யூஸ் பண்ணுதா என்று பாருங்க.'
+              : 'No microphone found or another app is using the mic.';
+          case 'network':
+            return isTa
+              ? 'குரல் அடையாளத்திற்கு இன்டர்நெட் தேவை மாப்ள.'
+              : 'Internet needed for browser speech recognition.';
+          case 'no-speech':
+            return isTa
+              ? 'எதுவும் கேட்கவில்லை. வட்டத்தை தட்டி கொஞ்சம் சத்தமா பேசுங்க!'
+              : 'Nothing heard. Tap orb and speak closer to the mic.';
+          case 'language-not-supported':
+            return isTa
+              ? 'தமிழ் குரல் பேக் இல்லை — en-IN முயற்சி செய்கிறேன்.'
+              : 'ta-IN unavailable here — switching to en-IN.';
+          default:
+            return isTa
+              ? `மைக் சிக்கல் (${errorCode}). மீண்டும் வட்டத்தை தட்டுங்க.`
+              : `Mic issue (${errorCode}). Tap orb to try again.`;
+        }
+      }
+
+      function checkMicEnvironment() {
+        if (!window.isSecureContext) {
+          showMicNote(
+            lang === 'tamil'
+              ? 'மைக் HTTPS அல்லது localhost-இல் மட்டுமே வேலை செய்யும் (file:// இல் வேலை செய்யாது).'
+              : 'Mic requires HTTPS or localhost (browsers block mic on file://).'
+          );
+          return false;
+        }
+        if (!SpeechRecognitionCtor) {
+          showMicNote(COPY[lang].noSpeech);
+          return false;
+        }
+        return true;
+      }
+
+      async function ensureMicPermission() {
+        if (micPrimed) return true;
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          // Some older browsers still allow SpeechRecognition directly without getUserMedia.
+          micPrimed = true;
+          return true;
+        }
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          // Release the raw stream immediately so SpeechRecognition can grab the mic cleanly.
+          stream.getTracks().forEach((track) => track.stop());
+          micPrimed = true;
+          showMicNote('');
+          return true;
+        } catch (err) {
+          const name = (err && err.name) || '';
+          if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+            showMicNote(describeMicError('not-allowed'));
+          } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+            showMicNote(describeMicError('audio-capture'));
+          } else {
+            showMicNote(describeMicError(name || 'mic-error'));
+          }
+          return false;
+        }
+      }
+
+      function setMode(nextMode) {
+        mode = nextMode;
+        orbBtn.dataset.state = nextMode;
+        const c = COPY[lang];
+        stateLabel.textContent = c[nextMode] || c.idle;
+
+        const mutedUi = nextMode === 'muted' || isMuted;
+        muteStopBtn.classList.toggle('muted', mutedUi);
+        muteStopText.textContent = mutedUi ? c.resumeLabel : c.stopLabel;
+
+        langTanglishBtn.classList.toggle('active', lang === 'tanglish');
+        langTamilBtn.classList.toggle('active', lang === 'tamil');
+      }
+
+      function clearAction() {
+        actionSlot.replaceChildren();
+      }
+
+      function showWhatsAppAction(messageText) {
+        clearAction();
+        const a = document.createElement('a');
+        a.className = 'wa-btn';
+        a.href = `https://api.whatsapp.com/send?text=${encodeURIComponent(messageText)}`;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = `↗ ${COPY[lang].waButton}`;
+        actionSlot.appendChild(a);
+      }
+
+      function cancelAllAudio() {
+        clearTimeout(loopTimer);
+        clearTimeout(restartTimer);
+        clearTimeout(ttsWatchdog);
+        if ('speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+        }
+        if (recognition) {
+          const oldRec = recognition;
+          recognition = null;
+          try {
+            oldRec.onstart = null;
+            oldRec.onresult = null;
+            oldRec.onend = null;
+            oldRec.onerror = null;
+            oldRec.abort();
+          } catch {}
+        }
+      }
+
+      function formatReplyText(rawText) {
+        const clean = String(rawText || '').replace(/\s+/g, ' ').trim();
+        if (!shortMode) return clean;
+        const firstSentence = clean.split(/(?<=[.!?।])\s+/)[0] || clean;
+        return firstSentence.length > 96
+          ? firstSentence.slice(0, 93).replace(/\s+\S*$/, '') + '…'
+          : firstSentence;
+      }
+
+      function rememberTurn(userText, replyText, topic, detail = '') {
+        turnMemory.push({ user: userText, reply: replyText, topic, detail });
+        if (turnMemory.length > MAX_MEMORY_TURNS) {
+          turnMemory = turnMemory.slice(-MAX_MEMORY_TURNS);
+        }
+      }
+
+      function getLastTurn(topicFilter = null) {
+        for (let i = turnMemory.length - 1; i >= 0; i--) {
+          if (!topicFilter || turnMemory[i].topic === topicFilter) return turnMemory[i];
+        }
+        return null;
+      }
+
+      function syncReplyClamp() {
+        replyLine.dataset.short = shortMode ? 'true' : 'false';
+      }
+
+      function speak(text, listenAfter = true, opts = {}) {
+        const { recordReply = true } = opts;
+        if (recordReply && text) {
+          lastReply = String(text).trim();
+        }
+        const spokenText = formatReplyText(text);
+        syncReplyClamp();
+        replyLine.textContent = spokenText;
+        clearTimeout(ttsWatchdog);
+        if (isMuted || !('speechSynthesis' in window)) {
+          setMode(isMuted ? 'muted' : 'idle');
+          if (listenAfter && autoLoop && !isMuted) {
+            loopTimer = setTimeout(() => startListening(), 420);
+          }
+          return;
+        }
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(spokenText);
+        const voice = pickVoice();
+        if (voice) {
+          utter.voice = voice;
+          utter.lang = voice.lang;
+        } else {
+          utter.lang = lang === 'tamil' ? 'ta-IN' : 'en-IN';
+        }
+        utter.rate = speechRate;
+        utter.pitch = 1.0;
+
+        let finished = false;
+        const finishTurn = () => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(ttsWatchdog);
+          if (isMuted) {
+            setMode('muted');
+            return;
+          }
+          if (listenAfter && autoLoop) {
+            loopTimer = setTimeout(() => startListening(), 360);
+          } else {
+            setMode('idle');
+          }
+        };
+
+        utter.onstart = () => setMode('speaking');
+        utter.onend = finishTurn;
+        utter.onerror = finishTurn;
+
+        // Safety watchdog in case Android Chrome fails to fire utter.onend.
+        const rateFactor = Math.max(0.7, speechRate);
+        const estMs = Math.min(12000, Math.max(3500, Math.round((spokenText.length * 105) / rateFactor)));
+        ttsWatchdog = setTimeout(finishTurn, estMs);
+
+        setMode('speaking');
+        window.speechSynthesis.speak(utter);
+      }
+
+      function startListening(localeOverride = null) {
+        if (isMuted) return;
+        if (!checkMicEnvironment()) {
+          autoLoop = false;
+          setMode('idle');
+          return;
+        }
+
+        const hadPrevious = Boolean(recognition);
+        cancelAllAudio();
+
+        const launch = () => {
+          if (isMuted) return;
+          try {
+            const rec = new SpeechRecognitionCtor();
+            recognition = rec;
+            const targetLocale = localeOverride || (lang === 'tamil' ? 'ta-IN' : 'en-IN');
+            rec.lang = targetLocale;
+            rec.interimResults = true;
+            rec.continuous = false;
+            rec.maxAlternatives = 1;
+
+            let finalText = '';
+            let interimText = '';
+            let failedWithError = false;
+            userLine.textContent = '';
+
+            rec.onstart = () => {
+              showMicNote('');
+              setMode('listening');
+            };
+            rec.onresult = (e) => {
+              interimText = '';
+              for (let i = e.resultIndex; i < e.results.length; i++) {
+                const t = e.results[i][0].transcript;
+                if (e.results[i].isFinal) finalText += t + ' ';
+                else interimText += t;
+              }
+              userLine.textContent = (finalText + interimText).trim();
+            };
+            rec.onerror = (e) => {
+              failedWithError = true;
+              const code = (e && e.error) || 'unknown';
+              recognition = null;
+
+              // Auto-fallback from ta-IN to en-IN if browser lacks Tamil speech pack.
+              if (code === 'language-not-supported' && targetLocale === 'ta-IN' && !localeOverride) {
+                showMicNote(describeMicError('language-not-supported'));
+                restartTimer = setTimeout(() => startListening('en-IN'), 220);
+                return;
+              }
+
+              if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
+                autoLoop = false;
+                micPrimed = false;
+              }
+
+              if (code !== 'aborted') {
+                showMicNote(describeMicError(code));
+              }
+              setMode(isMuted ? 'muted' : 'idle');
+            };
+            rec.onend = () => {
+              if (recognition === rec) recognition = null;
+              if (failedWithError) return;
+              const spoken = (finalText || interimText).trim();
+              if (!spoken) {
+                setMode(isMuted ? 'muted' : 'idle');
+                return;
+              }
+              userLine.textContent = spoken;
+              processCommand(spoken);
+            };
+            rec.start();
+          } catch (err) {
+            recognition = null;
+            showMicNote(describeMicError((err && err.name) || 'start-failed'));
+            setMode('idle');
+          }
+        };
+
+        // Small gap after abort() prevents InvalidStateError / aborted race on Android Chrome.
+        if (hadPrevious) {
+          restartTimer = setTimeout(launch, 180);
+        } else {
+          launch();
+        }
+      }
+
+      function processCommand(raw) {
+        const text = raw.trim();
+        const clean = text.toLowerCase().replace(/[.,!?;:'"’“”]+/g, ' ').replace(/\s+/g, ' ').trim();
+        const c = COPY[lang];
+        setMode('thinking');
+        clearAction();
+
+        // 1. Voice Stop / Interrupt -> immediately cancel speechSynthesis & return to listening mode
+        if (/^(?:mapla\s+|hey\s+mapla\s+|மாப்ள\s+)?(stop|nillu|podhum|pause|wait|நிறுத்து|நில்லு|போதும்)$/.test(clean)) {
+          cancelAllAudio();
+          autoLoop = true;
+          isMuted = false;
+          replyLine.textContent = c.interruptedLine;
+          setMode('listening');
+          restartTimer = setTimeout(() => startListening(), 150);
+          return;
+        }
+
+        // Clean exit phrases
+        if (/^(bye|goodbye|shut up|exit|போயிட்டு\s+வரேன்|பை)$/.test(clean)) {
+          autoLoop = false;
+          speak(c.stoppedMsg, false, { recordReply: false });
+          return;
+        }
+
+        // 2. Voice Speed & Length Control
+        if (/(fast[\s-]*a(?:h)?\s*pesu|speed\s*up|speak\s*faster|^faster$|konjam\s*fast|வேகமா\s*பேசு|பாஸ்டா\s*பேசு)/i.test(clean)) {
+          if (speechRate >= MAX_RATE) {
+            const msg = c.speedMax(speechRate.toFixed(2).replace(/\.?0+$/, ''));
+            rememberTurn(text, msg, 'speed', String(speechRate));
+            speak(msg, true);
+          } else {
+            speechRate = Math.min(MAX_RATE, Math.round((speechRate + RATE_STEP) * 100) / 100);
+            localStorage.setItem(STORAGE_RATE, String(speechRate));
+            const msg = c.speedFaster(speechRate.toFixed(2).replace(/\.?0+$/, ''));
+            rememberTurn(text, msg, 'speed', String(speechRate));
+            speak(msg, true);
+          }
+          return;
+        }
+
+        if (/(slow[\s-]*a(?:h)?\s*pesu|slow\s*down|speak\s*slower|^slower$|konjam\s*slow|மெதுவா\s*பேசு|ஸ்லோவா\s*பேசு)/i.test(clean)) {
+          if (speechRate <= MIN_RATE) {
+            const msg = c.speedMin(speechRate.toFixed(2).replace(/\.?0+$/, ''));
+            rememberTurn(text, msg, 'speed', String(speechRate));
+            speak(msg, true);
+          } else {
+            speechRate = Math.max(MIN_RATE, Math.round((speechRate - RATE_STEP) * 100) / 100);
+            localStorage.setItem(STORAGE_RATE, String(speechRate));
+            const msg = c.speedSlower(speechRate.toFixed(2).replace(/\.?0+$/, ''));
+            rememberTurn(text, msg, 'speed', String(speechRate));
+            speak(msg, true);
+          }
+          return;
+        }
+
+        if (/(normal\s*speed|reset\s*speed|normal[\s-]*a(?:h)?\s*pesu|சாதாரண\s*வேகம்)/i.test(clean)) {
+          speechRate = 1.0;
+          localStorage.setItem(STORAGE_RATE, String(speechRate));
+          const msg = c.speedNormal;
+          rememberTurn(text, msg, 'speed', '1.0');
+          speak(msg, true);
+          return;
+        }
+
+        if (/(short[\s-]*a(?:h)?\s*sollu|short\s*(?:mode|replies|reply)|brief(?:ly)?|concise|சுருக்கமா\s*சொல்லு)/i.test(clean)) {
+          shortMode = !shortMode;
+          localStorage.setItem(STORAGE_SHORT, String(shortMode));
+          syncReplyClamp();
+          const msg = shortMode ? c.shortOn : c.shortOff;
+          rememberTurn(text, msg, 'length', shortMode ? 'short' : 'normal');
+          speak(msg, true);
+          return;
+        }
+
+        if (/(long[\s-]*a(?:h)?\s*sollu|full[\s-]*a(?:h)?\s*sollu|detail[\s-]*a(?:h)?\s*sollu|normal\s*mode|விரிவா\s*சொல்லு)/i.test(clean)) {
+          shortMode = false;
+          localStorage.setItem(STORAGE_SHORT, 'false');
+          syncReplyClamp();
+          const msg = c.shortOff;
+          rememberTurn(text, msg, 'length', 'normal');
+          speak(msg, true);
+          return;
+        }
+
+        // 3. Repeat Last Reply
+        if (/(marupadiyum\s*sollu|marubadiyum\s*sollu|innoru\s*thadava\s*sollu|again\s*sollu|repeat(?:\s+that|\s+it|\s+please)?|say\s+(?:that\s+)?again|one\s+more\s+time|மறுபடியும்\s*சொல்லு|திரும்ப\s*சொல்லு)/i.test(clean)) {
+          if (lastReply) {
+            speak(lastReply, true, { recordReply: false });
+          } else {
+            speak(c.nothingToRepeat, true, { recordReply: false });
+          }
+          return;
+        }
+
+        // Good Night Routine -> brief bedtime summary of saved reminders
+        if (/(good\s*night|goodnight|iravu\s+vanakkam|இரவு\s+வணக்கம்|குட்\s*நைட்)/i.test(text)) {
+          autoLoop = false;
+          const items = loadReminders();
+          const greet = lang === 'tamil' ? 'இரவு வணக்கம் மாப்ள!' : 'Iravu vanakkam Mapla!';
+          const msg = items.length
+            ? c.goodNightWithItems(greet, items.length, items[0])
+            : c.goodNightEmpty(greet);
+          rememberTurn(text, msg, 'goodnight', items[0] || '');
+          speak(msg, false);
+          return;
+        }
+
+        // WhatsApp Draft: "whatsapp [message]" or "வாட்ஸ்அப் [message]"
+        const waMatch = text.match(/^(?:send\s+)?(?:whatsapp|wa|வாட்ஸ்அப்|வாட்ஸ்\s*அப்)\s*[:,-]?\s+(.+)$/i);
+        if (waMatch && waMatch[1].trim()) {
+          const waMsg = waMatch[1].trim();
+          showWhatsAppAction(waMsg);
+          rememberTurn(text, c.waSpoken, 'whatsapp', waMsg);
+          speak(c.waSpoken, true);
+          return;
+        }
+
+        // Follow-up: "send it / whatsapp that" uses previous turn's note or detail
+        if (/(?:send\s+(?:it|that)|whatsapp\s+(?:it|that)|athai\s+anuppu|ithai\s+anuppu|அதை\s+அனுப்பு|இதை\s+அனுப்பு)/i.test(clean)) {
+          const prev = getLastTurn('reminder') || getLastTurn('whatsapp') || turnMemory[turnMemory.length - 1];
+          const payload = (prev && (prev.detail || prev.user)) || '';
+          if (payload) {
+            showWhatsAppAction(payload);
+            const msg = `${c.waSpoken}`;
+            rememberTurn(text, msg, 'whatsapp', payload);
+            speak(msg, true);
+          } else {
+            speak(c.noContext, true);
+          }
+          return;
+        }
+
+        // Save Reminder: "nyabagam vachukko [task]" or "remember [task]"
+        const remMatch = text.match(
+          /^(?:nyabagam\s+vachukko|nyabagam\s+vachiko|nyabagam|remember(?:\s+that|\s+to)?|நினைவில்\s+வைத்துக்கோ|ஞாபகம்\s+வச்சுக்கோ)\s*[:,-]?\s*(.+)$/i
+        );
+        if (remMatch && remMatch[1].trim()) {
+          const task = remMatch[1].trim();
+          const items = loadReminders();
+          items.unshift(task);
+          saveReminders(items);
+          const msg = c.savedPrefix + task;
+          rememberTurn(text, msg, 'reminder', task);
+          speak(msg, true);
+          return;
+        }
+
+        // Follow-up: "remember that" / "save that" with no new text saves last user topic
+        if (/^(?:remember\s+(?:that|it)|save\s+(?:that|it)|athai\s+save\s+pannu|nyabagam\s+vachukko|அதை\s+சேவ்\s+பண்ணு)$/i.test(clean)) {
+          const prev = turnMemory[turnMemory.length - 1];
+          const task = prev && (prev.detail || prev.user);
+          if (task) {
+            const items = loadReminders();
+            items.unshift(task);
+            saveReminders(items);
+            const msg = c.savedPrefix + task;
+            rememberTurn(text, msg, 'reminder', task);
+            speak(msg, true);
+          } else {
+            speak(c.noContext, true);
+          }
+          return;
+        }
+
+        // Follow-up: delete/remove the last discussed reminder
+        if (/(?:delete|remove)\s+(?:that|it|last)|athai\s+(?:delete|remove)\s+pannu|அதை\s+நீக்கு/i.test(clean)) {
+          const items = loadReminders();
+          const lastRem = getLastTurn('reminder');
+          if (items.length && (lastRem || turnMemory.length)) {
+            const target = lastRem && lastRem.detail ? items.indexOf(lastRem.detail) : 0;
+            const idx = target >= 0 ? target : 0;
+            const [removed] = items.splice(idx, 1);
+            saveReminders(items);
+            const msg = c.deletedReminder(removed);
+            rememberTurn(text, msg, 'reminder', items[0] || '');
+            speak(msg, true);
+          } else {
+            speak(c.noReminders, true);
+          }
+          return;
+        }
+
+        // Read Saved Reminders aloud
+        if (/(?:^|\s)(?:reminders?|notes?|ரிமைண்டர்ஸ்?|நினைவுகள்)(?:\s|$|\?)/i.test(text)) {
+          const items = loadReminders();
+          const msg = !items.length
+            ? c.noReminders
+            : c.readReminders(items.slice(0, 4).join(', '));
+          rememberTurn(text, msg, 'reminder', items[0] || '');
+          speak(msg, true);
+          return;
+        }
+
+        // Time check
+        if (/(time\s+enna|what(?:'s| is)?\s+(?:the\s+)?time|நேரம்\s+என்ன|மணி\s+என்ன)/i.test(text)) {
+          const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          const msg = c.timeReply(t);
+          rememberTurn(text, msg, 'time', t);
+          speak(msg, true);
+          return;
+        }
+
+        // 4. Follow-Up Context Memory queries ("athu enna", "next", "more", "what did I say", etc.)
+        if (/(what\s+did\s+i\s+say|enna\s+sonnen|naan\s+enna\s+sonnen|munnadi\s+enna|last\s+(?:topic|question)|recap|நான்\s+என்ன\s+சொன்னேன்|முன்னாடி\s+என்ன)/i.test(clean)) {
+          if (!turnMemory.length) {
+            speak(c.noContext, true);
+          } else {
+            const summary = turnMemory.map((t) => t.user).join(' • ');
+            const msg = c.recapPrefix(summary);
+            rememberTurn(text, msg, 'recap', summary);
+            speak(msg, true);
+          }
+          return;
+        }
+
+        if (/(athu\s+enna|adhula\s+enna|what\s+about\s+that|what\s+was\s+it|more\s+info|details|tell\s+me\s+more|next|adutha|athukku\s+apram|அது\s+என்ன|மேலும்\s+சொல்லு|அடுத்தது)/i.test(clean)) {
+          const prev = turnMemory[turnMemory.length - 1];
+          if (!prev) {
+            speak(c.noContext, true);
+            return;
+          }
+          if (prev.topic === 'reminder') {
+            const items = loadReminders();
+            if (items.length > 1) {
+              const nextItem = items[1];
+              const msg = lang === 'tamil'
+                ? `அடுத்த ரிமைண்டர்: ${nextItem}.`
+                : `Adutha reminder: ${nextItem}.`;
+              rememberTurn(text, msg, 'reminder', nextItem);
+              speak(msg, true);
+            } else if (items.length === 1) {
+              const msg = lang === 'tamil'
+                ? `மொத்தம் ஒரே ரிமைண்டர் தான்: ${items[0]}.`
+                : `Oru reminder mattum thaan: ${items[0]}.`;
+              rememberTurn(text, msg, 'reminder', items[0]);
+              speak(msg, true);
+            } else {
+              speak(c.noReminders, true);
+            }
+            return;
+          }
+          if (prev.topic === 'whatsapp' && prev.detail) {
+            showWhatsAppAction(prev.detail);
+            const msg = lang === 'tamil'
+              ? `முன்னாடி சொன்ன WhatsApp மெசேஜ்: ${prev.detail}.`
+              : `Munnadi sonna WhatsApp message: ${prev.detail}.`;
+            rememberTurn(text, msg, 'whatsapp', prev.detail);
+            speak(msg, true);
+            return;
+          }
+          if (prev.topic === 'time') {
+            const now = new Date();
+            const d = now.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short' });
+            const t = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            const msg = c.dateFollowUp(d, t);
+            rememberTurn(text, msg, 'time', t);
+            speak(msg, true);
+            return;
+          }
+          if (prev.topic === 'speed' || prev.topic === 'length') {
+            const r = speechRate.toFixed(2).replace(/\.?0+$/, '');
+            const lenText = shortMode ? (lang === 'tamil' ? 'சுருக்க' : 'short') : (lang === 'tamil' ? 'சாதாரண' : 'normal');
+            const msg = lang === 'tamil'
+              ? `இப்போ வேகம் ${r}x, மோடு ${lenText}.`
+              : `Ippo speed ${r}x, reply mode ${lenText}.`;
+            rememberTurn(text, msg, prev.topic, r);
+            speak(msg, true);
+            return;
+          }
+          const msg = lang === 'tamil'
+            ? `கடைசியா சொன்னது: ${prev.reply}`
+            : `Last sonnadhu: ${prev.reply}`;
+          rememberTurn(text, msg, prev.topic, prev.detail);
+          speak(msg, true);
+          return;
+        }
+
+        // Greeting echo
+        if (/^(hi|hello|hey|vanakkam|வணக்கம்|good\s+(?:morning|afternoon|evening)|kaalai|mathiya|maalai)/i.test(text)) {
+          const greet = getGreeting(lang);
+          const extra = lang === 'tamil' ? ' சொல்லுங்க, என்ன உதவி வேணும்?' : ' Sollunga, enna help venum?';
+          const msg = greet + extra;
+          rememberTurn(text, msg, 'greeting', '');
+          speak(msg, true);
+          return;
+        }
+
+        rememberTurn(text, c.fallback, 'general', text);
+        speak(c.fallback, true);
+      }
+
+      async function handleOrbTap() {
+        isMuted = false;
+        autoLoop = true;
+
+        if (!checkMicEnvironment()) {
+          setMode('idle');
+          return;
+        }
+
+        // Prime mic permission directly inside the user tap gesture so browsers never block it later!
+        const allowed = await ensureMicPermission();
+        if (!allowed) {
+          autoLoop = false;
+          setMode('idle');
+          return;
+        }
+
+        // First tap speaks dynamic time-based greeting automatically, then listens.
+        if (!hasGreeted) {
+          hasGreeted = true;
+          userLine.textContent = '';
+          clearAction();
+          speak(getGreeting(lang), true);
+          return;
+        }
+
+        // Interrupt immediately if speaking or thinking, then reopen mic right away.
+        if (mode === 'speaking' || mode === 'thinking') {
+          cancelAllAudio();
+          restartTimer = setTimeout(() => startListening(), 150);
+          return;
+        }
+
+        if (mode === 'listening') {
+          cancelAllAudio();
+          setMode('idle');
+          return;
+        }
+
+        startListening();
+      }
+
+      async function handleMuteStopTap() {
+        if (!isMuted) {
+          isMuted = true;
+          autoLoop = false;
+          cancelAllAudio();
+          setMode('muted');
+        } else {
+          isMuted = false;
+          autoLoop = true;
+          if (!checkMicEnvironment()) {
+            setMode('idle');
+            return;
+          }
+          const allowed = await ensureMicPermission();
+          if (allowed) startListening();
+          else setMode('idle');
+        }
+      }
+
+      function switchLanguage(nextLang) {
+        lang = nextLang;
+        localStorage.setItem(STORAGE_LANG, lang);
+        if (!hasGreeted || mode === 'idle' || mode === 'muted') {
+          replyLine.textContent = getGreeting(lang);
+        }
+        checkMicEnvironment();
+        setMode(mode);
+      }
+
+      orbBtn.addEventListener('click', handleOrbTap);
+      muteStopBtn.addEventListener('click', handleMuteStopTap);
+      langTanglishBtn.addEventListener('click', () => switchLanguage('tanglish'));
+      langTamilBtn.addEventListener('click', () => switchLanguage('tamil'));
+
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && (!hasGreeted || mode === 'idle')) {
+          replyLine.textContent = getGreeting(lang);
+        }
+      });
+
+      // Init
+      syncReplyClamp();
+      replyLine.textContent = getGreeting(lang);
+      checkMicEnvironment();
+      setMode('idle');
+    })();
+  </script>
+</body>
+</html>
